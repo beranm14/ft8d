@@ -395,5 +395,18 @@ class ListenTests(unittest.TestCase):
         self.assertEqual(len(y), 4 * 12000)
 
 
+class BenchTests(unittest.TestCase):
+    def test_recommendations(self):
+        from ft8d.bench import recommend
+        laptop = {1: (1.0, 24), 2: (1.2, 27), 3: (2.3, 27)}
+        pi4 = {1: (1.6, 24), 2: (2.5, 27), 3: (5.0, 27)}
+        pi3 = {1: (2.4, 24), 2: (4.5, 27), 3: (9.0, 27)}
+        zero = {1: (9.0, 24), 2: (18.0, 27), 3: (35.0, 27)}
+        self.assertEqual(recommend(laptop), {"depth": 3, "fast_depth": 2, "decode_at_s": 13.6})
+        self.assertEqual(recommend(pi4), {"depth": 3, "fast_depth": 1, "decode_at_s": 13.4})
+        self.assertEqual(recommend(pi3), {"depth": 2, "fast_depth": 1, "decode_at_s": 12.6})
+        self.assertIsNone(recommend(zero))
+
+
 if __name__ == "__main__":
     unittest.main()
