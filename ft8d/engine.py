@@ -377,6 +377,7 @@ class Engine:
             self.tx_stop = threading.Event()
             stop = self.tx_stop
             start_at = max(t_audio, time.time() + 0.1)
+            self.audio.quiet_until = max(self.audio.quiet_until, start_at + len(wave) / self.rate + 1.0)
             self.push_status()
             play = asyncio.ensure_future(asyncio.to_thread(self.player.play, wave, start_at, stop, plan))
             keyed = False

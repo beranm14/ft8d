@@ -86,6 +86,7 @@ class Capture:
         self.ok = False
         self.error = "starting"
         self.zero_since = None
+        self.quiet_until = 0.0
 
     # ---- timing ----------------------------------------------------------------
     def _anchor(self, t_read):
@@ -194,7 +195,7 @@ class Capture:
                 if not len(x):
                     continue
                 self._append(x, t)
-                if np.any(x):
+                if np.any(x) or t < self.quiet_until:
                     self.zero_since = None
                     self.ok, self.error = True, None
                 else:

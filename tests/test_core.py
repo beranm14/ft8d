@@ -1,6 +1,7 @@
 """python -m unittest discover -s tests -v"""
 
 import asyncio
+import sys
 import os
 import tempfile
 import time
@@ -104,6 +105,25 @@ class CodecTests(unittest.TestCase):
         self.assertIn("PA9XYZ K1ABC FN42", got)
         self.assertAlmostEqual(got["CQ PA9XYZ JO22"].dt, 0.0, delta=0.15)
         self.assertAlmostEqual(got["CQ PA9XYZ JO22"].snr, -8, delta=3)
+
+
+class CaptureSilenceTests(unittest.TestCase):
+    def test_zeros_while_transmitting_are_not_a_fault(self):
+        import subprocess
+        cfg = config.load()
+        cfg["audio"].update(backend="alsa", input="null", alsa_capture_switch="")
+        cap = Capture(cfg)
+        script = "import sys,time\nfor _ in range(100):\n sys.stdout.buffer.write(bytes(19200)); sys.stdout.flush(); time.sleep(0.1)"
+        cap._cmd = lambda dev: [sys.executable, "-c", script]
+        cap.quiet_until = time.time() + 60
+        cap.start()
+        time.sleep(3.0)
+        self.assertTrue(cap.ok, cap.error)
+        cap.quiet_until = 0
+        time.sleep(3.0)
+        cap.stop()
+        self.assertFalse(cap.ok)
+        self.assertIn("zeros", cap.error)
 
 
 class CaptureTimingTests(unittest.TestCase):

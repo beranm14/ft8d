@@ -149,6 +149,7 @@ class SimSource:
         self.lock = threading.Lock()
         self.stop_evt = threading.Event()
         self.ok, self.error, self.device = True, None, "simulated band"
+        self.quiet_until = 0.0
 
     def _slot(self, slot):
         with self.lock:
