@@ -272,9 +272,10 @@ function applyWaterfallPref() {
 }
 
 /* ---------- listen ---------- */
-const LS = { on: false, ctx: null, out: null, next: 0 };
+const LS = { on: false, ctx: null, out: null, next: 0, frames: 0, watch: null };
 const LN256 = Math.log(256);
 function onAudio(buf) {
+  LS.frames++;
   if (!LS.on || !LS.ctx) return;
   const rate = new DataView(buf).getUint16(9, true);
   const u = new Uint8Array(buf, 11);
@@ -284,8 +285,19 @@ function onAudio(buf) {
     const m = Math.expm1(Math.abs(c) * LN256) / 255;
     f[i] = c < 0 ? -m : m;
   }
-  const b = LS.ctx.createBuffer(1, f.length, rate);
-  b.copyToChannel(f, 0);
+  let b;
+  try {
+    b = LS.ctx.createBuffer(1, f.length, rate);
+    b.getChannelData(0).set(f);
+  } catch (e) {
+    const sr = LS.ctx.sampleRate, n = Math.round((f.length * sr) / rate);
+    b = LS.ctx.createBuffer(1, n, sr);
+    const d = b.getChannelData(0);
+    for (let i = 0; i < n; i++) {
+      const p = (i * rate) / sr, k = Math.floor(p), w = p - k;
+      d[i] = f[k] * (1 - w) + (k + 1 < f.length ? f[k + 1] : f[k]) * w;
+    }
+  }
   const src = LS.ctx.createBufferSource();
   src.buffer = b;
   src.connect(LS.out);
@@ -295,20 +307,36 @@ function onAudio(buf) {
   LS.next += b.duration;
 }
 function setListen(on) {
-  if (on && !LS.ctx) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return toast("This browser cannot play audio streams", true);
-    LS.ctx = new AC();
-    LS.out = LS.ctx.createGain();
-    LS.out.connect(LS.ctx.destination);
-  }
   LS.on = on;
   LS.next = 0;
+  LS.frames = 0;
   const b = $("#listen");
   b.setAttribute("aria-pressed", String(on));
   b.title = on ? "Stop listening" : "Listen to the receiver (about 12 kB/s)";
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "listen", on }));
-  if (LS.ctx) (on ? LS.ctx.resume() : LS.ctx.suspend()).catch(() => toast("The browser blocked audio playback", true));
+  clearTimeout(LS.watch);
+  if (!on) {
+    if (LS.ctx) LS.ctx.suspend().catch(() => {});
+    return;
+  }
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
+    if (!LS.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error("no Web Audio support");
+      LS.ctx = new AC();
+      LS.out = LS.ctx.createGain();
+      LS.out.connect(LS.ctx.destination);
+    }
+    LS.ctx.resume().catch(() => toast("The browser blocked audio playback", true));
+  } catch (e) {
+    toast(`This browser cannot play the audio: ${e.message}`, true);
+  }
+  LS.watch = setTimeout(() => {
+    if (!LS.on) return;
+    if (!LS.frames) toast("No audio is arriving from the station (is the connection up?)", true);
+    else if (LS.ctx && LS.ctx.state !== "running") toast("The browser is holding audio paused: tap Listen again", true);
+  }, 4000);
 }
 $("#listen").addEventListener("click", () => setListen(!LS.on));
 

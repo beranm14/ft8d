@@ -174,9 +174,23 @@ def make_app(engine):
             engine.listen_count = sum(1 for x in engine.clients if x.listen)
         return ws
 
+    def asset_version():
+        return str(int(max(os.path.getmtime(os.path.join(WEB_DIR, f))
+                           for f in ("app.js", "style.css"))))
+
     async def index(request):
-        return web.FileResponse(os.path.join(WEB_DIR, "index.html"),
-                                headers={"Cache-Control": "no-cache"})
+        with open(os.path.join(WEB_DIR, "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        v = asset_version()
+        html = html.replace('src="app.js"', f'src="app.js?v={v}"').replace(
+            'href="style.css"', f'href="style.css?v={v}"')
+        return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
+
+    async def no_cache(request, response):
+        if not request.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-cache")
+
+    app.on_response_prepare.append(no_cache)
 
     app.router.add_get("/", index)
     app.router.add_get("/api/state", state)

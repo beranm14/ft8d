@@ -98,6 +98,7 @@ class Engine:
         self.radio_keyed = None
         self.listen_count = 0
         self.listener = None
+        self.listen_buf = b""
         for e in reversed(self.store.events(50)):
             self.events.append(e)
 
@@ -130,12 +131,14 @@ class Engine:
         """Audio thread: encode receiver audio for clients that pressed Listen."""
         if not self.listen_count or self.loop is None:
             self.listener = None
+            self.listen_buf = b""
             return
         if self.listener is None or self.listener.fs != fs:
             self.listener = Listener(fs)
-        data = self.listener.process(x)
-        if data:
-            frame = struct.pack("<BdH", 2, t, Listener.RATE) + data
+        self.listen_buf += self.listener.process(x)
+        if len(self.listen_buf) >= Listener.RATE // 10:
+            frame = struct.pack("<BdH", 2, t, Listener.RATE) + self.listen_buf
+            self.listen_buf = b""
             self.loop.call_soon_threadsafe(self._send_listen, frame)
 
     def _send_listen(self, frame):
