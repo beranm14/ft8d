@@ -89,6 +89,13 @@ def parse_jt9_output(out, slot):
     return res
 
 
+def _kill(proc):
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+
+
 class Decoder:
     def __init__(self, workdir, jt9=None, depth=3, low=200, high=4000, keep_wav=False):
         self.jt9 = find_tool("jt9", jt9)
@@ -145,11 +152,11 @@ class Decoder:
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
         except asyncio.TimeoutError:
-            proc.kill()
+            _kill(proc)
             await proc.wait()
             return []
         except asyncio.CancelledError:
-            proc.kill()
+            _kill(proc)
             await proc.wait()
             raise
         finally:
