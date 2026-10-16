@@ -6,3 +6,6 @@ ft8d:
       ft8d_callsign: PA9XYZ
       ft8d_grid: JO22DB
       ft8d_repo: /src
+      ft8d_config:
+        radio: {backend: sim}
+        audio: {backend: sim}

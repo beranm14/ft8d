@@ -125,6 +125,43 @@ loginctl enable-linger $USER          # keep running while nobody is logged in
 journalctl --user -u ft8d -f          # its log
 ```
 
+### On a Raspberry Pi (Ansible)
+
+`ansible/` has a role that installs ft8d as a system service on Raspberry Pi OS or
+Debian 12 (bookworm) or newer, 32- or 64-bit. Use the **Lite** image: on the
+desktop image PipeWire holds the radio's sound card, and ft8d talks to ALSA directly.
+
+```bash
+cd ansible
+cp inventory.example.yml inventory.yml    # host, SSH user, callsign, grid
+ansible-playbook -i inventory.yml site.yml
+```
+
+The role:
+* installs WSJT-X, Debian's `python3-numpy` and `python3-aiohttp` (nothing is
+  compiled on the Pi), and ft8d from git into `/opt/ft8d`;
+* runs it as user `ft8d` (groups `dialout`, `audio`), with config in `/etc/ft8d` and
+  data in `/var/lib/ft8d`;
+* adds the ModemManager udev rule and enables `ft8d.service`;
+* runs a self-test against the Pi's own WSJT-X, then `python -m ft8d.bench`, which
+  times jt9 on a busy slot and prints the `[decoder]` settings for that machine;
+* prints the client URL with its access token. The token is generated once and kept
+  in `ansible/credentials/<host>/ft8d_token`, which is git-ignored.
+
+Put the benchmark's suggestion into the inventory and run the playbook again:
+
+```yaml
+      ft8d_config:
+        decoder: {depth: 2, fast_depth: 1, decode_at_s: 12.6}
+        auto: {mode: hunt}
+```
+
+A Pi 3 or newer should keep up. A Pi 1 or Zero is too slow to reply in the next
+slot; the benchmark says so, and Monitor mode still works there. The Pi has no
+clock battery, so ft8d refuses to transmit until NTP has synchronised after boot.
+Re-run the playbook to update. `ansible/test/run.sh` tests the role against a
+Debian container.
+
 ### Reaching it from anywhere
 
 The simplest way is **Tailscale**: `sudo tailscale up` on the station computer and

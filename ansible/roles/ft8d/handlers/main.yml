@@ -8,3 +8,4 @@
 - name: Reload udev
   ansible.builtin.command: udevadm control --reload-rules
   changed_when: true
+  failed_when: false

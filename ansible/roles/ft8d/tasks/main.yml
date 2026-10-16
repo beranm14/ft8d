@@ -74,6 +74,12 @@
     mode: "0640"
   notify: Restart ft8d
 
+- name: Create the udev rules directory
+  ansible.builtin.file:
+    path: /etc/udev/rules.d
+    state: directory
+    mode: "0755"
+
 - name: Keep ModemManager off the radio's serial port
   ansible.builtin.copy:
     src: "{{ ft8d_install_dir }}/udev/99-qmx.rules"
