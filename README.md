@@ -1,5 +1,10 @@
 # ft8d: a headless FT8 station with a web client
 
+> **Vibe-coded.** The code, tests, web client and this README were written by an AI,
+> Claude (Anthropic's Claude Opus 5.5, working in Claude Code), from a conversation
+> with the repository owner. Read the code before you let it key your transmitter.
+> See [Acknowledgment](#acknowledgment).
+
 ft8d runs on the computer next to the radio and does the whole FT8 job by itself:
 it decodes every 15 s slot, calls CQ or answers CQs, sequences each QSO to the end,
 and logs it. You check on it, or take over, from any browser (phone, laptop) through
@@ -214,3 +219,22 @@ On a QRP Labs QDX (firmware 1_10), on 20 m and 40 m:
 Not tested yet: recovery from the radio being unplugged mid-session, and the QMX on
 the air (its CAT handling is covered by tests against a simulated radio).
 PSK Reporter upload is off by default (`pskreporter.upload`).
+
+## Acknowledgment
+
+ft8d was vibe-coded. Claude (Anthropic's Claude Opus 5.5, in Claude Code) wrote all
+of it in a single long conversation, starting from the owner's description of what
+they wanted: "like the qFT8 Android app, but as a server I can leave running, with a
+client I can read from anywhere". The human part was the idea, the feature requests
+(ADIF import came mid-session), plugging in the radio, and watching the on-air test
+runs.
+
+Several bugs only showed up on the air and were fixed during those runs:
+* a portable station's reply arriving as an unresolved `<...>` hash,
+* band hopping that never happened because a busy band always had a QSO in progress,
+* a transmit frequency chosen too low for many receivers.
+
+The hard signal work is done by WSJT-X: its `jt9` decoder and `ft8code` encoder, by
+Joe Taylor K1JT and the WSJT development group. ft8d's GFSK modulator follows WSJT-X's
+`gen_ft8wave`. It also relies on aiohttp, NumPy, Leaflet, OpenStreetMap tiles, and
+PSK Reporter.
