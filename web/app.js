@@ -567,30 +567,47 @@ async function loadMap() {
   setTimeout(() => S.map.invalidateSize(), 50);
   const lg = S.mapLayers; lg.clearLayers();
   S.dots = [];
+  const hidden = mapHidden();
   L.polygon(nightPolygon(Date.now()), { stroke: false, fillColor: "#000", fillOpacity: dark ? 0.35 : 0.18, interactive: false }).addTo(lg);
   const tip = (lines) => lines.filter(Boolean).map(esc).join("<br>");
-  const dot = (ll, color, r, lines) => {
+  const dot = (layer, ll, color, r, lines) => {
+    if (hidden.has(layer)) return;
     const m = L.circleMarker(ll, { radius: r, stroke: false, fillColor: color, fillOpacity: 0.9 }).bindPopup(tip(lines)).addTo(lg);
     m.baseRadius = r;
     S.dots.push(m);
   };
   for (const h of j.heard_by || []) {
     const ll = spread(h.grid, h.call); if (!ll) continue;
-    dot(ll, "#f778ba", 2.5, [`${h.call} heard me`, `${h.grid} ${km(h.dist_km)}`, h.snr != null ? `${fmtSnr(h.snr)} dB` : "", `${(h.freq / 1e6).toFixed(4)} MHz ${h.mode || ""}`, `${hm(h.time)}Z`]);
+    dot("heardby", ll, "#f778ba", 2.5, [`${h.call} heard me`, `${h.grid} ${km(h.dist_km)}`, h.snr != null ? `${fmtSnr(h.snr)} dB` : "", `${(h.freq / 1e6).toFixed(4)} MHz ${h.mode || ""}`, `${hm(h.time)}Z`]);
   }
   for (const h of j.heard) {
     const ll = spread(h.grid, h.call); if (!ll) continue;
-    dot(ll, "#58a6ff", 2.5, [`${h.call} ${h.grid}`, `${h.country || ""} ${km(h.dist_km)}`, `best ${fmtSnr(h.snr)} dB · ${h.n}× · ${h.band}`, `last ${hm(h.last)}Z`]);
+    dot("heard", ll, "#58a6ff", 2.5, [`${h.call} ${h.grid}`, `${h.country || ""} ${km(h.dist_km)}`, `best ${fmtSnr(h.snr)} dB · ${h.n}× · ${h.band}`, `last ${hm(h.last)}Z`]);
   }
   for (const q of j.qsos) {
     const ll = spread(q.grid, q.call); if (!ll) continue;
-    dot(ll, "#e3b341", 3.5, [`QSO ${q.call} ${q.grid}`, `${q.country || ""} ${km(q.dist_km)}`, `${q.band} ${q.rst_sent}/${q.rst_rcvd}`, `${ymd(q.end)} ${hm(q.end)}Z`]);
+    dot("worked", ll, "#e3b341", 3.5, [`QSO ${q.call} ${q.grid}`, `${q.country || ""} ${km(q.dist_km)}`, `${q.band} ${q.rst_sent}/${q.rst_rcvd}`, `${ymd(q.end)} ${hm(q.end)}Z`]);
   }
   const home = L.circleMarker(me, { radius: 4.5, color: "#fff", weight: 1.5, fillColor: "#f85149", fillOpacity: 1 }).bindPopup(esc(`${j.me.call} ${j.me.grid}`)).addTo(lg);
   home.baseRadius = 4.5;
   S.dots.push(home);
   scaleDots();
 }
+function mapHidden() {
+  try { return new Set(JSON.parse(load("ft8d.maphidden") || "[]")); } catch (e) { return new Set(); }
+}
+function syncLegend() {
+  const hidden = mapHidden();
+  $$(".legend .lg").forEach((b) => b.setAttribute("aria-pressed", String(!hidden.has(b.dataset.layer))));
+}
+$$(".legend .lg").forEach((b) => b.addEventListener("click", () => {
+  const hidden = mapHidden();
+  hidden.has(b.dataset.layer) ? hidden.delete(b.dataset.layer) : hidden.add(b.dataset.layer);
+  store("ft8d.maphidden", JSON.stringify([...hidden]));
+  syncLegend();
+  loadMap();
+}));
+syncLegend();
 function spread(grid, call) {
   const ll = gridToLatLon(grid);
   if (!ll || grid.length > 4) return ll;
