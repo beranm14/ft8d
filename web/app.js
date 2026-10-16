@@ -556,7 +556,8 @@ async function loadMap() {
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const me = gridToLatLon(j.me.grid) || [50, 15];
   if (!S.map) {
-    S.map = L.map("map", { worldCopyJump: true, minZoom: 1 }).setView(me, 3);
+    S.map = L.map("map", { worldCopyJump: true, minZoom: 1, renderer: L.canvas({ tolerance: 8 }) }).setView(me, 3);
+    S.map.on("zoomend", scaleDots);
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       maxZoom: 10, className: "osm-tiles",
@@ -565,25 +566,42 @@ async function loadMap() {
   }
   setTimeout(() => S.map.invalidateSize(), 50);
   const lg = S.mapLayers; lg.clearLayers();
+  S.dots = [];
   L.polygon(nightPolygon(Date.now()), { stroke: false, fillColor: "#000", fillOpacity: dark ? 0.35 : 0.18, interactive: false }).addTo(lg);
   const tip = (lines) => lines.filter(Boolean).map(esc).join("<br>");
-  for (const h of j.heard) {
-    const ll = gridToLatLon(h.grid); if (!ll) continue;
-    L.circleMarker(ll, { radius: 4 + Math.max(0, (h.snr + 24) / 6), color: "#58a6ff", weight: 1, fillOpacity: 0.55 })
-      .bindPopup(tip([`${h.call} ${h.grid}`, `${h.country || ""} ${km(h.dist_km)}`, `best ${fmtSnr(h.snr)} dB · ${h.n}× · ${h.band}`, `last ${hm(h.last)}Z`])).addTo(lg);
-  }
+  const dot = (ll, color, r, lines) => {
+    const m = L.circleMarker(ll, { radius: r, stroke: false, fillColor: color, fillOpacity: 0.9 }).bindPopup(tip(lines)).addTo(lg);
+    m.baseRadius = r;
+    S.dots.push(m);
+  };
   for (const h of j.heard_by || []) {
-    const ll = gridToLatLon(h.grid); if (!ll) continue;
-    L.circleMarker(ll, { radius: 5, color: "#f778ba", weight: 2, fillOpacity: 0.25 })
-      .bindPopup(tip([`${h.call} heard me`, `${h.grid} ${km(h.dist_km)}`, h.snr != null ? `${fmtSnr(h.snr)} dB` : "", `${(h.freq / 1e6).toFixed(4)} MHz ${h.mode || ""}`, `${hm(h.time)}Z`])).addTo(lg);
+    const ll = spread(h.grid, h.call); if (!ll) continue;
+    dot(ll, "#f778ba", 2.5, [`${h.call} heard me`, `${h.grid} ${km(h.dist_km)}`, h.snr != null ? `${fmtSnr(h.snr)} dB` : "", `${(h.freq / 1e6).toFixed(4)} MHz ${h.mode || ""}`, `${hm(h.time)}Z`]);
+  }
+  for (const h of j.heard) {
+    const ll = spread(h.grid, h.call); if (!ll) continue;
+    dot(ll, "#58a6ff", 2.5, [`${h.call} ${h.grid}`, `${h.country || ""} ${km(h.dist_km)}`, `best ${fmtSnr(h.snr)} dB · ${h.n}× · ${h.band}`, `last ${hm(h.last)}Z`]);
   }
   for (const q of j.qsos) {
-    const ll = gridToLatLon(q.grid); if (!ll) continue;
-    L.polyline([me, ll], { color: "#e3b341", weight: 1, opacity: 0.45, interactive: false }).addTo(lg);
-    L.circleMarker(ll, { radius: 6, color: "#e3b341", weight: 2, fillColor: "#e3b341", fillOpacity: 0.8 })
-      .bindPopup(tip([`QSO ${q.call} ${q.grid}`, `${q.country || ""} ${km(q.dist_km)}`, `${q.band} ${q.rst_sent}/${q.rst_rcvd}`, `${ymd(q.end)} ${hm(q.end)}Z`])).addTo(lg);
+    const ll = spread(q.grid, q.call); if (!ll) continue;
+    dot(ll, "#e3b341", 3.5, [`QSO ${q.call} ${q.grid}`, `${q.country || ""} ${km(q.dist_km)}`, `${q.band} ${q.rst_sent}/${q.rst_rcvd}`, `${ymd(q.end)} ${hm(q.end)}Z`]);
   }
-  L.circleMarker(me, { radius: 7, color: "#fff", weight: 2, fillColor: "#f85149", fillOpacity: 1 }).bindPopup(esc(`${j.me.call} ${j.me.grid}`)).addTo(lg);
+  const home = L.circleMarker(me, { radius: 4.5, color: "#fff", weight: 1.5, fillColor: "#f85149", fillOpacity: 1 }).bindPopup(esc(`${j.me.call} ${j.me.grid}`)).addTo(lg);
+  home.baseRadius = 4.5;
+  S.dots.push(home);
+  scaleDots();
+}
+function spread(grid, call) {
+  const ll = gridToLatLon(grid);
+  if (!ll || grid.length > 4) return ll;
+  let h = 0;
+  for (const c of call || "") h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return [ll[0] + ((h & 1023) / 1023 - 0.5) * 0.8, ll[1] + (((h >>> 10) & 1023) / 1023 - 0.5) * 1.6];
+}
+function scaleDots() {
+  if (!S.map || !S.dots) return;
+  const k = Math.min(2.2, Math.max(1, 1 + (S.map.getZoom() - 4) * 0.3));
+  for (const m of S.dots) m.setRadius(m.baseRadius * k);
 }
 
 /* ---------- stats ---------- */
