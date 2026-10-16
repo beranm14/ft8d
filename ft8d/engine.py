@@ -1,0 +1,647 @@
+"""The station: slot timing, decode, transmit, band control, and fan-out to clients."""
+
+import asyncio
+import json
+import logging
+import os
+import struct
+import subprocess
+import threading
+import time
+from collections import deque
+
+import numpy as np
+
+from . import __version__
+from .audio import Capture, Player
+from .bands import FT8_DIAL, band_of
+from .codec import Decoder, EncodeError, encode
+from .cty import Cty
+from .dsp import FT8_TX_OFFSET_S, WATERFALL_HZ, ft8_waveform, waterfall_bytes
+from .freqpick import FreqPicker
+from .geo import distance_km, grid_to_latlon
+from .message import bare
+from .radio import RadioError, make_radio
+from .sequencer import Sequencer, parity
+from .store import Store
+
+log = logging.getLogger("ft8d")
+MAX_LATE_S = 1.5
+
+
+async def sleep_until(t):
+    d = t - time.time()
+    if d > 0:
+        await asyncio.sleep(d)
+
+
+def ntp_synced():
+    try:
+        r = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                           capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() == "yes"
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+class Engine:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.me = cfg["station"]["callsign"]
+        self.grid = cfg["station"]["grid"]
+        self.my_ll = grid_to_latlon(self.grid)
+        os.makedirs(cfg["server"]["data_dir"], exist_ok=True)
+        self.store = Store(os.path.join(cfg["server"]["data_dir"], "ft8d.db"))
+        self.cty = Cty()
+        self.picker = FreqPicker()
+        self.seq = Sequencer(cfg, self.store, self.cty, self.picker,
+                             on_event=self.event, on_log=self._log_qso)
+        d = cfg["decoder"]
+        self.decoder = Decoder(os.path.join(cfg["server"]["data_dir"], "jt9"), jt9=d["jt9"] or None,
+                               depth=int(d["depth"]), keep_wav=bool(d["keep_wav"]))
+        self.ft8code = d["ft8code"] or "ft8code"
+        self.decode_at = float(d["decode_at_s"])
+        self.fast_depth = int(d.get("fast_depth") or 0)
+        self.rate = int(cfg["audio"]["rate"])
+        self.band = cfg["bands"]["start"].lower()
+        self.dial = FT8_DIAL[self.band]
+        self.radio = make_radio(cfg)
+        self.tx_slots = set()
+        self.world = None
+        if cfg["audio"]["backend"] == "sim":
+            from .sim import SimPlayer, SimSource, SimWorld
+            s = cfg["sim"]
+            self.world = SimWorld(self.me, seed=s.get("seed") or None,
+                                  n_cq=int(s["cq_stations"]), n_callers=int(s["callers"]))
+            self.audio = SimSource(self.world, self._on_rows, self.tx_slots)
+            self.player = SimPlayer(self.world)
+        else:
+            self.audio = Capture(cfg, on_rows=self._on_rows)
+            self.player = Player(cfg)
+        self.loop = None
+        self.clients = set()
+        self.recent = deque(maxlen=12)          # [(slot, band, [decode dicts])]
+        self.events = deque(maxlen=200)
+        self.pending = {}
+        self.tx_now = None
+        self.tx_stop = threading.Event()
+        self.slot_rows = {}
+        self.last_client = time.time()
+        self.ntp = ntp_synced()
+        self.started = time.time()
+        self.last_decode = None
+        self.clock_dt = None
+        self.psk = None
+        self.heard_by = []
+        self.band_lock = asyncio.Lock()
+        self.hop_manual_until = 0
+        self.radio_keyed = None
+        for e in reversed(self.store.events(50)):
+            self.events.append(e)
+
+    # ---- events & fan-out -------------------------------------------------------------
+    def event(self, level, text):
+        e = {"ts": time.time(), "level": level, "text": text}
+        self.events.append(e)
+        self.store.add_event(e["ts"], level, text)
+        log.info("%s", text)
+        self.broadcast({"type": "event", **e})
+
+    def broadcast(self, obj):
+        if not self.clients:
+            return
+        data = json.dumps(obj, separators=(",", ":"))
+        for c in list(self.clients):
+            c.push(data)
+
+    def broadcast_bin(self, data):
+        for c in list(self.clients):
+            if c.waterfall:
+                c.push(data, droppable=True)
+
+    def _on_rows(self, rows, t):
+        """Called from the audio thread with finished waterfall rows."""
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(self._rows_in_loop, rows, t)
+
+    def _rows_in_loop(self, rows, t):
+        slot = int(t // 15 * 15)
+        for r in rows:
+            acc = self.slot_rows.setdefault(slot, [np.zeros(len(r)), 0])
+            if len(acc[0]) == len(r):
+                acc[0] += r
+                acc[1] += 1
+        if self.clients:
+            for r in rows:
+                self.broadcast_bin(struct.pack("<BdHf", 1, t, len(r), WATERFALL_HZ / len(r))
+                                   + waterfall_bytes(r).tobytes())
+
+    # ---- status --------------------------------------------------------------------------
+    def status(self):
+        q = self.seq.qso
+        return {
+            "type": "status", "version": __version__, "time": time.time(),
+            "callsign": self.me, "grid": self.grid, "band": self.band, "dial": self.dial,
+            "mode": self.seq.mode, "tx_enabled": self.seq.tx_enabled,
+            "tx_allowed": self.seq.tx_allowed(self.band), "tx_bands": self.cfg["bands"]["tx"],
+            "tx_freq": self.seq.tx_freq, "cq_freq": self.seq.cq_freq,
+            "cq_paused_until": self.seq.cq_paused_until or None,
+            "cq_modifier": self.cfg["auto"].get("cq_modifier", ""),
+            "hunt_filter": self.cfg["auto"].get("hunt_filter"),
+            "hunt_min_snr": self.cfg["auto"].get("hunt_min_snr"),
+            "max_tries": self.cfg["auto"].get("max_tries"),
+            "qso": q.summary() if q and not q.done else None,
+            "transmitting": None if not self.tx_now else
+            {"slot": self.tx_now.slot, "text": self.tx_now.text, "freq": self.tx_now.freq},
+            "next_tx": [{"slot": p.slot, "text": p.text, "freq": p.freq}
+                        for p in sorted(self.pending.values(), key=lambda p: p.slot)],
+            "radio": {**self.radio.info(), "keyed": self.radio_keyed}, "audio": self.audio.info(),
+            "decoder": {"ms": self.decoder.last_ms, "level_db": self.decoder.last_level_db,
+                        "last": self.last_decode},
+            "ntp": self.ntp, "clock_dt": self.clock_dt, "uptime": time.time() - self.started,
+            "bands": list(FT8_DIAL), "hop": self.cfg["bands"]["hop"],
+            "hop_minutes": self.cfg["bands"]["hop_minutes"],
+            "qso_count": self.store.qso_count(),
+            "sim": self.world is not None,
+            "psk_upload": bool(self.psk),
+        }
+
+    def _log_qso(self, rec):
+        if rec.get("freq") is None:
+            q = self.seq.qso
+            rec["freq"] = self.dial + (q.tx_freq if q else 0)
+        qid = self.store.add_qso(rec)
+        try:
+            from .adif import header, qso_record
+            path = os.path.join(self.cfg["server"]["data_dir"], "ft8d_log.adi")
+            new = not os.path.exists(path)
+            with open(path, "a") as f:
+                if new:
+                    f.write(header())
+                f.write(qso_record(rec))
+        except OSError as e:
+            log.warning("ADIF append failed: %s", e)
+        self.broadcast({"type": "qso_logged", "qso": {**rec, "id": qid}})
+
+    def push_status(self):
+        self.broadcast(self.status())
+
+    def snapshot(self):
+        return {"status": self.status(),
+                "slots": [{"slot": s, "band": b, "decodes": d} for s, b, d in self.recent],
+                "events": list(self.events)[-100:],
+                "heard_by": self.heard_by}
+
+    # ---- decode path ----------------------------------------------------------------------
+    def enrich(self, d):
+        m = d.msg
+        call = bare(m.frm) if m.frm and "..." not in m.frm else None
+        ent = self.cty.lookup(call) if call else None
+        known = m.grid or (self.store.grid_of(call) if call else None)
+        ll = grid_to_latlon(known) if known else None
+        dist = round(distance_km(self.my_ll, ll)) if ll and self.my_ll else None
+        r = d.to_dict()
+        r.update({
+            "band": self.band, "dial": self.dial, "from": call, "grid": m.grid,
+            "known_grid": known, "country": ent.name if ent else None,
+            "prefix": ent.prefix if ent else None, "cont": ent.cont if ent else None,
+            "dist_km": dist, "to_me": m.is_to(self.me),
+            "worked": bool(call and self.store.worked(call, self.band)),
+            "new_entity": bool(ent and not self.store.worked_entity(ent.prefix)),
+            "new_entity_band": bool(ent and not self.store.worked_entity(ent.prefix, self.band)),
+        })
+        return r
+
+    async def slot_loop(self):
+        while True:
+            now = time.time()
+            slot = int(now // 15 * 15)
+            if now > slot + self.decode_at:
+                slot += 15
+            await sleep_until(slot + self.decode_at)
+            if slot in self.tx_slots or (self.tx_now and self.tx_now.slot == slot):
+                continue
+            asyncio.create_task(self._process(slot))
+            for s in [s for s in self.tx_slots if s < slot - 120]:
+                self.tx_slots.discard(s)
+
+    async def _process(self, slot):
+        band, dial = self.band, self.dial
+        try:
+            x = await self.audio.slot_audio(slot, self.decode_at - 0.1)
+            if x is None:
+                return
+            q = self.seq.qso
+            kw = dict(dxcall=q.call if q and not q.done else None,
+                      dxgrid=q.grid if q and not q.done else None,
+                      rxfreq=(q.their_freq if q and q.their_freq else 1500))
+            deep = asyncio.ensure_future(self.decoder.decode(x, slot, self.me, self.grid, **kw))
+            late = None
+            if self.fast_depth and self.fast_depth < self.decoder.depth:
+                fast = asyncio.ensure_future(
+                    self.decoder.decode(x, slot, self.me, self.grid, depth=self.fast_depth, **kw))
+                deadline = slot + 15 + FT8_TX_OFFSET_S - 0.3
+                done, _ = await asyncio.wait({deep}, timeout=max(0.0, deadline - time.time()))
+                if done:
+                    fast.cancel()
+                    decs = deep.result()
+                else:
+                    decs = await fast
+                    late = deep
+            else:
+                decs = await deep
+        except Exception as e:
+            log.exception("decode failed")
+            self.event("error", f"decode failed: {e}")
+            return
+        if band != self.band:
+            return
+        if late is not None:
+            asyncio.create_task(self._late_decodes(slot, band, decs, late))
+        rows = [self.enrich(d) for d in decs]
+        self.store.add_decodes(rows)
+        self.recent.append((slot, band, rows))
+        self.last_decode = {"slot": slot, "count": len(rows)}
+        if rows:
+            self.clock_dt = round(float(np.median([r["dt"] for r in rows])), 2)
+        acc = self.slot_rows.pop(slot, None)
+        for s in [s for s in self.slot_rows if s < slot]:
+            del self.slot_rows[s]
+        spec = acc[0] / acc[1] if acc and acc[1] else None
+        self.picker.observe(parity(slot), [d.freq for d in decs], spec)
+        self.broadcast({"type": "decodes", "slot": slot, "band": band, "decodes": rows})
+        if self.psk:
+            self.psk.add(rows, dial)
+        plan = self.seq.on_decodes(slot, decs, band)
+        if plan:
+            self.schedule(plan)
+        self.push_status()
+
+    async def _late_decodes(self, slot, band, have, task):
+        """The deep pass finished after the TX decision: add what only it found."""
+        try:
+            more = await task
+        except Exception:
+            return
+        seen = {d.text for d in have}
+        extra = [d for d in more if d.text not in seen]
+        if not extra or band != self.band:
+            return
+        rows = [self.enrich(d) for d in extra]
+        self.store.add_decodes(rows)
+        for s, b, r in self.recent:
+            if s == slot:
+                r.extend(rows)
+        self.broadcast({"type": "decodes_more", "slot": slot, "band": band, "decodes": rows})
+        if self.psk:
+            self.psk.add(rows, self.dial)
+
+    # ---- transmit path --------------------------------------------------------------------
+    def tx_blocker(self):
+        if not self.seq.tx_enabled:
+            return "TX not armed"
+        if not self.seq.tx_allowed(self.band):
+            return f"TX not allowed on {self.band}"
+        if self.cfg["auto"].get("require_ntp", True) and self.ntp is False:
+            return "system clock not NTP-synchronised"
+        if not self.radio.connected:
+            return "radio not connected"
+        if self.cfg["radio"]["ptt"] == "cat" and self.radio.name == "none":
+            return "PTT is CAT but there is no CAT radio"
+        return None
+
+    def schedule(self, plan):
+        old = self.pending.get(plan.slot)
+        self.pending[plan.slot] = plan
+        if old is None:
+            asyncio.create_task(self._transmit(plan.slot))
+
+    async def _transmit(self, slot):
+        lead = float(self.cfg["radio"].get("ptt_lead_s", 0.2))
+        await sleep_until(slot - 0.6)
+        plan = self.pending.get(slot)
+        if plan is None:
+            return
+        t_audio = slot + FT8_TX_OFFSET_S
+        try:
+            if time.time() - t_audio > MAX_LATE_S:
+                self.event("warn", f"TX skipped (too late for the slot): {plan.text}")
+                self.seq.on_tx(plan, False, self.dial)
+                return
+            why = self.tx_blocker()
+            if why:
+                self.event("warn", f"TX blocked: {why} - {plan.text}")
+                self.seq.on_tx(plan, False, self.dial)
+                if why == "radio not connected" or why.startswith("system clock"):
+                    self.seq.arm(False)
+                return
+            if self.tx_now:
+                return
+            try:
+                tones, _ = await asyncio.to_thread(encode, plan.text, self.ft8code)
+            except EncodeError as e:
+                self.event("error", f"cannot encode {plan.text!r}: {e}")
+                self.seq.on_tx(plan, False, self.dial)
+                return
+            wave = await asyncio.to_thread(ft8_waveform, tones, plan.freq, self.rate, 1.0)
+            if self.pending.get(slot) is not plan:
+                plan = self.pending.get(slot)
+                if plan is None:
+                    return
+                tones, _ = await asyncio.to_thread(encode, plan.text, self.ft8code)
+                wave = await asyncio.to_thread(ft8_waveform, tones, plan.freq, self.rate, 1.0)
+            self.tx_slots.add(slot)
+            self.tx_now = plan
+            self.tx_stop = threading.Event()
+            stop = self.tx_stop
+            start_at = max(t_audio, time.time() + 0.1)
+            self.push_status()
+            play = asyncio.ensure_future(asyncio.to_thread(self.player.play, wave, start_at, stop, plan))
+            keyed = False
+            ok = False
+            try:
+                await sleep_until(start_at - lead)
+                if self.cfg["radio"]["ptt"] == "cat" and not stop.is_set():
+                    await asyncio.to_thread(self.radio.ptt, True)
+                    keyed = True
+                ok = await asyncio.wait_for(play, timeout=16)
+            except (RadioError, asyncio.TimeoutError, OSError, RuntimeError) as e:
+                stop.set()
+                self.event("error", f"TX failed: {e}")
+            finally:
+                if keyed:
+                    for _ in range(3):
+                        try:
+                            await asyncio.to_thread(self.radio.ptt, False)
+                            break
+                        except RadioError as e:
+                            self.event("error", f"PTT release failed: {e}")
+                            await asyncio.sleep(0.2)
+                self.tx_now = None
+            self.store.add_tx(slot, self.band, self.dial, plan.freq, plan.text, plan.reason)
+            self.broadcast({"type": "tx", "slot": slot, "text": plan.text, "freq": plan.freq,
+                            "ok": bool(ok), "band": self.band})
+            self.seq.on_tx(plan, bool(ok), self.dial)
+        finally:
+            self.pending.pop(slot, None)
+            self.push_status()
+
+    def halt(self):
+        self.seq.halt()
+        self.pending.clear()
+        self.tx_stop.set()
+        self.event("warn", "HALT: transmission stopped, TX disarmed")
+        self.push_status()
+
+    # ---- client commands ---------------------------------------------------------------------
+    async def control(self, cmd):
+        a = cmd.get("action")
+        if a == "halt":
+            self.halt()
+        elif a == "arm":
+            on = bool(cmd.get("on"))
+            if on:
+                why = self.tx_blocker_static()
+                if why:
+                    raise ValueError(why)
+            self.seq.arm(on)
+            if not on:
+                self.pending.clear()
+                self.tx_stop.set()
+        elif a == "mode":
+            self.seq.set_mode(cmd["mode"])
+            if cmd["mode"] == "monitor":
+                self.pending = {s: p for s, p in self.pending.items() if p.reason != "CQ"}
+        elif a == "band":
+            self.hop_manual_until = time.time() + 3600
+            await self.set_band(cmd["band"])
+        elif a == "call":
+            await self._manual_call(cmd)
+        elif a == "tx_freq":
+            f = int(cmd.get("freq") or 0)
+            if f and not 200 <= f <= 2900:
+                raise ValueError("TX frequency must be 200-2900 Hz")
+            self.seq.tx_freq = f
+            self.seq.cq_freq = f or None
+            if self.seq.qso and f:
+                self.seq.qso.tx_freq = f
+        elif a == "settings":
+            self._settings(cmd.get("values") or {})
+        elif a == "skip":
+            if self.seq.qso:
+                self.seq._finish("skipped by operator", cooldown=True)
+                self.pending.clear()
+        elif a == "cq_resume":
+            self.seq.cq_paused_until = 0
+        else:
+            raise ValueError(f"unknown action {a!r}")
+        self.push_status()
+
+    def tx_blocker_static(self):
+        if not self.seq.tx_allowed(self.band):
+            return f"TX is not allowed on {self.band} (allowed: {', '.join(self.cfg['bands']['tx'])})"
+        if self.cfg["auto"].get("require_ntp", True) and self.ntp is False:
+            return "system clock is not NTP-synchronised"
+        if not self.radio.connected:
+            return "radio is not connected"
+        return None
+
+    def _settings(self, v):
+        a = self.cfg["auto"]
+        if "cq_modifier" in v:
+            mod = str(v["cq_modifier"]).strip().upper()
+            if mod and not (mod.isalpha() and len(mod) <= 4 or mod.isdigit() and len(mod) == 3):
+                raise ValueError("CQ modifier must be 1-4 letters or 3 digits")
+            a["cq_modifier"] = mod
+        if "hunt_filter" in v:
+            if v["hunt_filter"] not in ("new_band", "new_call", "new_grid", "new_dxcc_band", "new_dxcc"):
+                raise ValueError("bad hunt filter")
+            a["hunt_filter"] = v["hunt_filter"]
+        if "hunt_min_snr" in v:
+            a["hunt_min_snr"] = max(-30, min(30, int(v["hunt_min_snr"])))
+        if "max_tries" in v:
+            a["max_tries"] = max(1, min(15, int(v["max_tries"])))
+        if "hop" in v:
+            hop = [b for b in v["hop"] if b in FT8_DIAL]
+            self.cfg["bands"]["hop"] = hop
+        if "hop_minutes" in v:
+            self.cfg["bands"]["hop_minutes"] = max(5, int(v["hop_minutes"]))
+        self.event("info", "Settings changed: " + ", ".join(f"{k}={v[k]}" for k in v))
+
+    async def _manual_call(self, cmd):
+        d = None
+        for s, b, rows in reversed(self.recent):
+            if s == int(cmd["slot"]):
+                for r in rows:
+                    if r["text"] == cmd["text"] and r["freq"] == int(cmd["freq"]):
+                        d = r
+        if d is None:
+            raise ValueError("that decode is no longer current")
+        why = self.tx_blocker_static()
+        if why:
+            raise ValueError(why)
+        from .codec import Decode
+        from .message import parse
+        dec = Decode(slot=d["slot"], snr=d["snr"], dt=d["dt"], freq=d["freq"], text=d["text"],
+                     msg=parse(d["text"]))
+        now = time.time()
+        cur = int(now // 15 * 15)
+        p = 1 - parity(dec.slot)
+        slot = cur if parity(cur) == p and now < cur + FT8_TX_OFFSET_S + MAX_LATE_S - 0.3 else None
+        if slot is None:
+            slot = cur + 15 if parity(cur + 15) == p else cur + 30
+        self.pending = {s: pl for s, pl in self.pending.items() if s != slot}
+        self.seq.call(dec, self.band, slot)
+        plan = self.seq.plan(slot, self.band)
+        if plan:
+            self.schedule(plan)
+
+    # ---- band ----------------------------------------------------------------------------------
+    async def set_band(self, band):
+        band = band.lower()
+        if band not in FT8_DIAL:
+            raise ValueError(f"unknown band {band}")
+        async with self.band_lock:
+            if self.tx_now:
+                self.tx_stop.set()
+                await asyncio.sleep(0.5)
+            if self.seq.qso and not self.seq.qso.done:
+                self.seq._finish("band changed")
+            self.pending.clear()
+            hz = FT8_DIAL[band]
+            if self.radio.connected and self.radio.name != "none":
+                try:
+                    await asyncio.to_thread(self.radio.set_dial, hz)
+                except RadioError as e:
+                    self.event("error", f"band change failed: {e}")
+                    return
+            self.band, self.dial = band, hz
+            self.radio.dial = hz
+            self.picker = FreqPicker()
+            self.seq.picker = self.picker
+            self.seq.cq_parity = None
+            self.seq.cq_freq = None
+            self.event("info", f"Band {band} ({hz / 1e6:.3f} MHz)")
+            self.push_status()
+
+    # ---- background tasks ------------------------------------------------------------------------
+    async def radio_loop(self):
+        while True:
+            if not self.radio.connected:
+                try:
+                    await asyncio.to_thread(self.radio.open)
+                    self.event("good", f"Radio connected ({self.radio.name})")
+                    if self.radio.name != "none":
+                        await asyncio.to_thread(self.radio.set_dial, self.dial)
+                    self.radio.dial = self.dial
+                    self.push_status()
+                except RadioError as e:
+                    if self.radio.error != str(e):
+                        self.radio.error = str(e)
+                        self.event("error", f"Radio: {e}")
+                        self.push_status()
+                    await asyncio.sleep(10)
+                    continue
+            await asyncio.sleep(10)
+            if self.tx_now or self.pending or self.radio.name in ("none", "sim"):
+                continue
+            try:
+                hz = await asyncio.to_thread(self.radio.get_dial)
+                keyed = await asyncio.to_thread(self.radio.keyed)
+                self.radio_keyed = keyed
+                if keyed and not self.tx_now and not self.pending:
+                    await asyncio.to_thread(self.radio.ptt, False)
+                    self.event("error", "Radio was transmitting with nothing scheduled - sent RX")
+            except RadioError as e:
+                self.radio.error = str(e)
+                self.event("error", f"Radio lost: {e}")
+                self.seq.arm(False)
+                self.push_status()
+                continue
+            if hz != self.dial:
+                b = band_of(hz)
+                self.event("warn", f"Dial moved on the radio to {hz / 1e6:.6f} MHz")
+                self.dial = hz
+                if b:
+                    self.band = b
+                self.push_status()
+
+    async def housekeeping(self):
+        last_prune = 0
+        while True:
+            await asyncio.sleep(30)
+            self.ntp = await asyncio.to_thread(ntp_synced)
+            tmo = int(self.cfg["auto"].get("operator_timeout_min") or 0)
+            if tmo and self.seq.tx_enabled and time.time() - self.last_client > tmo * 60:
+                self.seq.arm(False)
+                self.event("warn", f"TX disarmed: no client seen for {tmo} min")
+            if time.time() - last_prune > 6 * 3600:
+                last_prune = time.time()
+                await asyncio.to_thread(self.store.prune, int(self.cfg["server"]["retention_days"]))
+            self.push_status()
+
+    async def hop_loop(self):
+        while True:
+            await asyncio.sleep(5)
+            hop = self.cfg["bands"]["hop"]
+            want = None
+            if hop and time.time() > self.hop_manual_until:
+                period = int(self.cfg["bands"]["hop_minutes"]) * 60
+                want = hop[int(time.time() // period) % len(hop)]
+            if not want or want == self.band:
+                self.seq.hold = False
+                continue
+            busy = (self.seq.qso and not self.seq.qso.done) or self.tx_now or self.pending
+            if busy:
+                if not self.seq.hold:
+                    self.seq.hold = True
+                    who = f" with {self.seq.qso.call}" if self.seq.qso else ""
+                    self.event("info", f"Band hop to {want} due: finishing the QSO{who} first")
+                continue
+            await self.set_band(want)
+            self.seq.hold = False
+
+    async def heard_loop(self):
+        from .pskreporter import fetch_heard
+        while True:
+            try:
+                self.heard_by = await fetch_heard(self.me, self.grid)
+                self.broadcast({"type": "heard_by", "items": self.heard_by})
+            except Exception as e:
+                log.info("pskreporter lookup failed: %s", e)
+            await asyncio.sleep(600)
+
+    async def start(self):
+        self.loop = asyncio.get_running_loop()
+        self.event("info", f"ft8d {__version__} starting: {self.me} {self.grid}, {self.band}, "
+                           f"radio={self.radio.name}, audio={self.cfg['audio']['backend']}")
+        if self.ntp is False:
+            self.event("warn", "System clock is NOT NTP-synchronised - FT8 needs +-1 s")
+        if subprocess.run(["pgrep", "-x", "wsjtx"], capture_output=True).returncode == 0 \
+                and self.world is None:
+            self.event("warn", "WSJT-X is running - it will fight ft8d for the radio and audio")
+        self.audio.start()
+        if self.cfg["auto"].get("arm_on_start"):
+            self.seq.arm(True)
+        if self.cfg["pskreporter"].get("upload") and self.world is None:
+            from .pskreporter import Uploader
+            self.psk = Uploader(self.me, self.grid, self.cfg["pskreporter"].get("antenna", ""))
+            asyncio.create_task(self.psk.run())
+        tasks = [self.slot_loop(), self.radio_loop(), self.housekeeping(), self.hop_loop()]
+        if self.cfg["pskreporter"].get("heard_lookup") and self.world is None:
+            tasks.append(self.heard_loop())
+        self.tasks = [asyncio.create_task(t) for t in tasks]
+
+    async def stop(self):
+        for t in getattr(self, "tasks", []):
+            t.cancel()
+        await asyncio.gather(*getattr(self, "tasks", []), return_exceptions=True)
+        self.pending.clear()
+        self.tx_stop.set()
+        if self.tx_now and self.cfg["radio"]["ptt"] == "cat":
+            try:
+                await asyncio.to_thread(self.radio.ptt, False)
+            except RadioError:
+                pass
+        self.audio.stop()
+        self.radio.close()

@@ -1,0 +1,216 @@
+# ft8d: a headless FT8 station with a web client
+
+ft8d runs on the computer next to the radio and does the whole FT8 job by itself:
+it decodes every 15 s slot, calls CQ or answers CQs, sequences each QSO to the end,
+and logs it. You check on it, or take over, from any browser (phone, laptop) through
+the built-in web client.
+
+```
+ QMX ──USB audio──► parecord ─► ring buffer (UTC-aligned) ─► jt9 (WSJT-X decoder)
+  ▲                                                             │ decodes
+  │ CAT (TX;/RX;, FA, Q10)                                      ▼
+  └──── radio ◄── pacat ◄── GFSK synth ◄── ft8code ◄── sequencer (QSO brain) ──► SQLite + ADIF
+                                                                │
+                                         aiohttp: REST + WebSocket + web client
+                                                                │
+                                         browser anywhere (Tailscale / LAN)
+```
+
+* **Decoding** uses WSJT-X's own `jt9`, so sensitivity matches WSJT-X, including
+  a-priori decoding of messages addressed to you. Each slot is decoded twice in
+  parallel (depth 3, plus a quicker depth 2). The TX decision uses the deep result if
+  it is back in time, otherwise the quick one, and anything only the deep pass found
+  is added afterwards.
+* **Encoding** uses WSJT-X's `ft8code` for the bits and a GFSK modulator that is a
+  line-for-line port of WSJT-X `gen_ft8wave` (BT = 2, cosine ramps).
+* **Sequencing** follows the WSJT-X Tx1–Tx6 conventions: report/R-report/RR73/73,
+  log on sending RR73 or on receiving RR73/RRR, and a resend when the other side
+  repeats itself.
+
+## Modes
+
+| Mode | What it does |
+|---|---|
+| **Monitor** | Decode and log what it hears. Nothing is transmitted unless you tap a station and **Call** it. That QSO is then completed automatically. |
+| **Hunt** | Answers CQs automatically (default: stations not yet worked on this band, SNR ≥ −20), and also answers anyone calling you. Respects `CQ DX`, `CQ NA`/`EU`/…, and only answers the CQ modifiers you list (POTA, SOTA, …). |
+| **CQ** | Calls CQ on a clear frequency and works the best caller: new DXCC first, then new on the band, then new grid, then distance and SNR. Then the next caller, then CQ again. Pauses after 20 unanswered CQs. |
+
+**TX arm** is the master switch, and **HALT** stops the transmission immediately
+and disarms TX. TX is never armed after a restart unless `arm_on_start = true`.
+
+## Quick start
+
+Requirements: WSJT-X installed (`apt install wsjtx`, which provides `jt9` and
+`ft8code`), Python ≥ 3.11 with numpy and aiohttp, and PipeWire/PulseAudio
+(`parecord`, `pacat`, `pactl`) or ALSA (`arecord`, `aplay`).
+
+```bash
+git clone <this repository> ft8d && cd ft8d
+python3 -m venv --system-site-packages .venv && .venv/bin/pip install aiohttp
+cp config.example.toml config.toml        # set callsign, grid, and a token:
+python3 -c "import secrets; print(secrets.token_urlsafe(18))"
+
+# 1. Try it with no radio: a simulated band full of virtual stations
+.venv/bin/python -m ft8d -c config.toml --sim --port 8099
+#    open http://localhost:8099/#token=<token from config.toml>
+
+# 2. The real station: close WSJT-X first (it holds the CAT port and the audio)
+.venv/bin/python -m ft8d -c config.toml
+#    open http://<station computer>:8073/#token=<token>
+```
+
+`config.toml` is git-ignored, so your token and station details stay out of the
+repository.
+
+Opening the link with `#token=…` once stores the token in that browser. After
+that the plain URL works. On Android, "Add to Home screen" gives you an app icon.
+
+## The client
+
+* **Header**: UTC clock, slot progress bar (blue = even, purple = odd, red = we are
+  transmitting), TX state, connection dot. Tap the band to change it.
+* **Waterfall**: live, 0–3000 Hz. The red line is the TX frequency and the dashed
+  green line is the station you are working. Tap anywhere to pin the TX frequency
+  there, or go back to automatic.
+* **Band**: decodes per slot. Green rows are CQs, red rows are addressed to you, and
+  dimmed rows are stations already worked. Badges mark a new DXCC or new-on-band.
+  Tap a row for details and **Call**.
+* **Log**: every QSO, searchable, with **Export ADIF** (LoTW, QRZ, Club Log; only the
+  QSOs this station made) and **Import ADIF**. A copy of each QSO is also appended
+  live to `~/.local/share/ft8d/ft8d_log.adi`.
+* **Map**: stations heard, QSOs, who heard you (PSK Reporter) and the greyline.
+* **Stats**, **Activity** (what the station decided and why, e.g. "Answering
+  JA1XYZ (Japan, 8 900 km)") and **Settings**.
+
+## Importing your old logs (worked before)
+
+Upload one or more `.adi` files from qFT8, WSJT-X, fldigi, a logbook program and so on.
+Use **Log → Import ADIF**, or:
+
+```bash
+curl -H "Authorization: Bearer <token>" -F "file=@wsjtx_log.adi" http://<host>:8073/api/import/adif
+```
+
+Imported QSOs count as **worked before**:
+* Hunt mode skips them according to its filter. The default `new_band` skips anyone
+  already worked on that band; `new_call` never calls a worked station again on any
+  band.
+* The Band tab marks those stations WKD.
+* The DXCC, grid and "new" badges include them.
+
+They are tagged *imported*, never exported again (so nothing is uploaded twice to
+LoTW), and re-importing the same file adds nothing: a duplicate is the same call and
+band within 2 minutes. **Remove imported** in the Log tab undoes all imports. Any
+mode counts (an SSB QSO makes the station "worked"). In CQ mode a station that calls
+you is still answered, even if worked before.
+
+## Running it unattended
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp systemd/ft8d.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now ft8d
+loginctl enable-linger $USER          # keep running while nobody is logged in
+journalctl --user -u ft8d -f          # its log
+```
+
+### Reaching it from anywhere
+
+The simplest way is **Tailscale**: `sudo tailscale up` on the station computer and
+on the phone, then open
+`http://<tailscale-name>:8073/`. Do **not** forward port 8073 to the internet
+directly. It is plain HTTP and the token travels in clear. If you need a public URL,
+put it behind a TLS reverse proxy (Caddy, nginx) and set `listen = "127.0.0.1"`.
+
+## Safety rails
+
+* TX only on the bands in `bands.tx` (default 40 m and 20 m). List only the bands
+  your antenna is matched for. The client greys out ARM elsewhere and the server
+  refuses anyway.
+* TX is refused while the system clock is not NTP-synchronised (`require_ntp`).
+* Each QSO step is tried at most `max_tries` (5) times, then the station is left
+  alone for 15 minutes. CQ pauses after 20 unanswered calls.
+* If the radio drops off USB, TX is disarmed and PTT is released (retried three
+  times).
+* `operator_timeout_min`: if set, TX disarms when no client has been connected for
+  that long.
+
+**Licence conditions.** Most administrations require a
+control operator who can stop the transmitter, and many limit fully unattended
+automatic operation on HF. Monitor mode, receive-only with PSK Reporter upload, is
+unrestricted. For automatic TX, keep the client reachable (HALT works from the phone)
+and consider `operator_timeout_min`. Check what your licence allows.
+
+## QMX / QDX specifics (handled automatically)
+
+`radio.backend = "qmx"` drives both the QMX and the QDX. The model is read from
+`VN;` (`VN1_04_007QMX;` and `VN1_10;` respectively).
+
+* **No CR/LF ever** on the CAT port. A CR drops the radio into its terminal menu.
+* **Sideband (QMX only)**: after every frequency change ft8d sends `MD6;` and
+  asserts `Q1;` = `Q10;` (USB). An LSB QMX hears nothing on FT8 while looking
+  healthy. The QDX's Q-parameters mean other things, so the QDX only ever gets
+  `FA`, `TX`/`RX` and the `FA`/`TQ`/`VN` queries.
+* **Stuck TX guard**: the 10 s radio poll also reads `TQ;`. If the radio is keyed
+  while ft8d is not transmitting, ft8d sends `RX;` and reports it.
+* **ALSA `Digital In` capture switch** resets to off on every replug, which gives
+  all-zero audio. ft8d re-arms it at start and whenever capture reads all zeros.
+* **TX level**: the QMX needs near-full-scale audio to key (otherwise it shows `E`).
+  The sink is forced to 100 % and unmuted before each transmission, and the
+  waveform is 0.95 FS.
+* **DC offset**: the QMX audio has a large DC bias. Every slot is DC-removed and
+  level-normalised before quantising for jt9.
+* The audio and serial devices are found by name (`match:QRP_Labs`,
+  `/dev/serial/by-id/*QRP_Labs*`), so PipeWire's `.3`-suffix renames after a replug
+  don't matter.
+* **ModemManager** probes the port with AT commands that end in CR. Install the rule:
+  `sudo cp udev/99-qmx.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules`.
+
+Other rigs: `radio.backend = "hamlib"` talks to `rigctld` (or starts it with
+`rigctld_args`). Use `backend = "none"` plus `ptt = "vox"` for a VOX-only setup.
+
+## Data and API
+
+`~/.local/share/ft8d/ft8d.db` (SQLite) holds every decode (pruned after 30 days),
+QSO, transmission and activity entry. The `--sim` mode uses a separate `…-sim`
+directory, so simulated QSOs never mix with real ones.
+
+All `/api/*` endpoints need `Authorization: Bearer <token>` (or `?token=`):
+
+| | |
+|---|---|
+| `GET /api/state` | status, recent slots, activity |
+| `GET /api/ws` | WebSocket: `status`, `decodes`, `tx`, `event`, `qso_logged`, `heard_by`, binary waterfall rows |
+| `GET /api/qsos?q=&limit=` · `DELETE /api/qsos/{id}` | the log |
+| `GET /api/log.adi` | ADIF export |
+| `GET /api/decodes?minutes=` · `/api/heard?minutes=` · `/api/stats?hours=` · `/api/events` · `/api/tx` | history |
+| `POST /api/control` | `{"action": "arm", "on": true}`, `halt`, `mode`, `band`, `call`, `tx_freq`, `skip`, `cq_resume`, `settings` |
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v   # unit tests (uses the real jt9/ft8code)
+.venv/bin/python -m tests.sim_qso_run cq 40          # 40 slots of CQ against the simulator
+.venv/bin/python -m tests.sim_qso_run hunt 40
+```
+
+## What has been tested on the air
+
+On a QRP Labs QDX (firmware 1_10), on 20 m and 40 m:
+
+| | |
+|---|---|
+| Receive | 25–33 decodes per slot on a busy 20 m band, median DT +0.1 s |
+| Manual call, CQ mode, Hunt mode | QSOs completed and logged, the automatic ones unattended |
+| Hunt etiquette | gives up after 5 tries; drops a CQer who picks another caller |
+| Compound callsigns | a `<...>` reply from a portable partner is matched by frequency |
+| HALT | stops TX in about 0.1 s; the radio reads back unkeyed (`TQ0`) |
+| Band change / hop | via the API and on schedule; a due hop waits for the QSO in progress |
+| TX band guard | arming on a band outside `bands.tx` is refused |
+| PSK Reporter | uploads accepted by the live service |
+| systemd | runs as a user unit; SIGTERM shutdown is clean |
+
+Not tested yet: recovery from the radio being unplugged mid-session, and the QMX on
+the air (its CAT handling is covered by tests against a simulated radio).
+PSK Reporter upload is off by default (`pskreporter.upload`).

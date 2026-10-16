@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1116">
+<title>FT8 Station</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-row">
+    <div class="ident">
+      <strong id="mycall">—</strong>
+      <button id="band-btn" class="band-btn" aria-haspopup="dialog" title="Change band">
+        <span id="band">—</span> <span id="dial" class="dim">—</span>
+      </button>
+    </div>
+    <div class="clock">
+      <span id="utc" class="mono">--:--:--</span><span class="dim">Z</span>
+    </div>
+    <div class="right">
+      <span id="tx-pill" class="pill rx">RX</span>
+      <span id="conn" class="conn" title="Connection"></span>
+    </div>
+  </div>
+  <div class="slotbar" aria-hidden="true"><div id="slot-fill"></div></div>
+</header>
+
+<div id="banner" class="banner" hidden></div>
+
+<section class="controls" aria-label="Automation">
+  <div class="seg" role="radiogroup" aria-label="Mode">
+    <button data-mode="monitor" role="radio">Monitor</button>
+    <button data-mode="hunt" role="radio">Hunt</button>
+    <button data-mode="cq" role="radio">CQ</button>
+  </div>
+  <label class="arm" title="Master transmit switch">
+    <input type="checkbox" id="arm"><span class="arm-track"><span class="arm-knob"></span></span>
+    <span id="arm-label">TX safe</span>
+  </label>
+  <button id="halt" class="halt" title="Stop transmitting now and disarm">HALT</button>
+</section>
+<p id="mode-hint" class="mode-hint"></p>
+
+<section id="qso" class="qso" hidden>
+  <div class="qso-head">
+    <div>
+      <div class="qso-call"><span id="qso-call" class="mono"></span> <span id="qso-grid" class="dim mono"></span></div>
+      <div id="qso-meta" class="dim small"></div>
+    </div>
+    <button id="qso-skip" class="ghost small">Skip</button>
+  </div>
+  <ol id="qso-steps" class="steps">
+    <li>Call</li><li>Report</li><li>R+Rpt</li><li>RR73</li><li>73</li>
+  </ol>
+  <div id="qso-info" class="small dim mono"></div>
+</section>
+
+<section class="wf-wrap" id="wf-wrap">
+  <canvas id="wf" width="512" height="150" aria-label="Waterfall, tap to set the transmit frequency"></canvas>
+  <div id="wf-marks" class="wf-marks"></div>
+  <div class="wf-scale mono"><span>0</span><span>500</span><span>1000</span><span>1500</span><span>2000</span><span>2500</span><span>3000</span></div>
+</section>
+
+<nav class="tabs" role="tablist">
+  <button data-tab="band" class="active">Band</button>
+  <button data-tab="log">Log <span id="log-count" class="count"></span></button>
+  <button data-tab="map">Map</button>
+  <button data-tab="stats">Stats</button>
+  <button data-tab="activity">Activity</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+
+<main>
+  <section id="tab-band" class="tab active">
+    <div class="chips" role="radiogroup" aria-label="Filter">
+      <button data-filter="all" class="active">All</button>
+      <button data-filter="cq">CQ</button>
+      <button data-filter="me">To me</button>
+      <button data-filter="new">New</button>
+    </div>
+    <div id="slots"></div>
+    <p id="slots-empty" class="empty">Waiting for the first decode…</p>
+  </section>
+
+  <section id="tab-log" class="tab">
+    <div class="toolbar">
+      <input id="log-q" type="search" placeholder="Search call, country, grid, band">
+      <a id="adif" class="btn" href="#" download title="Download the QSOs made by this station">Export ADIF</a>
+      <label class="btn" for="adif-file" title="Add QSOs from another logger so they count as worked before">Import ADIF</label>
+      <input id="adif-file" type="file" accept=".adi,.adif,text/plain" multiple hidden>
+    </div>
+    <p id="import-info" class="small dim" hidden></p>
+    <div id="log-list"></div>
+  </section>
+
+  <section id="tab-map" class="tab">
+    <div class="toolbar">
+      <div class="chips" id="map-range">
+        <button data-min="15">15 min</button>
+        <button data-min="60" class="active">1 h</button>
+        <button data-min="360">6 h</button>
+        <button data-min="1440">24 h</button>
+      </div>
+    </div>
+    <div id="map"></div>
+    <div class="legend small">
+      <span><i class="dot heard"></i>heard</span>
+      <span><i class="dot worked"></i>worked</span>
+      <span><i class="dot heardby"></i>heard me (PSK Reporter)</span>
+    </div>
+  </section>
+
+  <section id="tab-stats" class="tab">
+    <div id="stats"></div>
+  </section>
+
+  <section id="tab-activity" class="tab">
+    <ul id="events" class="events"></ul>
+  </section>
+
+  <section id="tab-settings" class="tab">
+    <form id="settings" class="settings">
+      <fieldset>
+        <legend>Hunt</legend>
+        <label>Answer CQs from
+          <select name="hunt_filter">
+            <option value="new_band">stations not worked on this band</option>
+            <option value="new_call">stations never worked</option>
+            <option value="new_grid">new grid squares on this band</option>
+            <option value="new_dxcc_band">new DXCC on this band</option>
+            <option value="new_dxcc">new DXCC (any band)</option>
+          </select>
+        </label>
+        <label>Minimum SNR <input name="hunt_min_snr" type="number" min="-30" max="30" step="1"></label>
+      </fieldset>
+      <fieldset>
+        <legend>CQ</legend>
+        <label>CQ modifier <input name="cq_modifier" maxlength="4" placeholder="none, DX, POTA…"></label>
+        <label>Give up after <input name="max_tries" type="number" min="1" max="15"> tries</label>
+      </fieldset>
+      <fieldset>
+        <legend>Transmit frequency</legend>
+        <label class="row"><input type="radio" name="txf_mode" value="auto"> Pick a clear spot automatically</label>
+        <label class="row"><input type="radio" name="txf_mode" value="fixed"> Fixed at <input name="tx_freq" type="number" min="200" max="2900" step="1"> Hz</label>
+      </fieldset>
+      <fieldset>
+        <legend>Band hopping</legend>
+        <div id="hop-bands" class="hop"></div>
+        <label>Every <input name="hop_minutes" type="number" min="5" max="240"> minutes</label>
+        <p class="small dim">Hopping waits for any QSO in progress, and pauses for an hour after you pick a band by hand.</p>
+      </fieldset>
+      <fieldset>
+        <legend>This client</legend>
+        <label class="row"><input type="checkbox" name="waterfall"> Live waterfall (about 1 kB/s)</label>
+        <button type="button" id="logout" class="ghost">Forget access token</button>
+      </fieldset>
+      <button type="submit" class="primary">Save</button>
+    </form>
+    <h3>Station</h3>
+    <dl id="sysinfo" class="sysinfo"></dl>
+  </section>
+</main>
+
+<dialog id="band-dlg">
+  <form method="dialog">
+    <h3>Band</h3>
+    <div id="band-list" class="band-list"></div>
+    <p class="small dim">TX is only allowed on: <span id="tx-bands"></span></p>
+    <button value="cancel" class="ghost">Close</button>
+  </form>
+</dialog>
+
+<dialog id="decode-dlg">
+  <form method="dialog">
+    <h3 id="dd-call" class="mono"></h3>
+    <p id="dd-msg" class="mono"></p>
+    <dl id="dd-info" class="sysinfo"></dl>
+    <div class="actions">
+      <button id="dd-callbtn" value="call" class="primary">Call</button>
+      <a id="dd-qrz" class="btn ghost" target="_blank" rel="noopener">QRZ.com</a>
+      <button value="cancel" class="ghost">Close</button>
+    </div>
+    <p id="dd-why" class="small dim"></p>
+  </form>
+</dialog>
+
+<dialog id="wf-dlg">
+  <form method="dialog">
+    <h3>Transmit at <span id="wf-f"></span> Hz?</h3>
+    <div class="actions">
+      <button value="set" class="primary">Set</button>
+      <button value="auto" class="ghost">Back to auto</button>
+      <button value="cancel" class="ghost">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="login-dlg">
+  <form method="dialog" id="login-form">
+    <h3>Access token</h3>
+    <p class="small dim">The <code>token</code> from the server's <code>config.toml</code>.</p>
+    <input id="login-token" type="password" autocomplete="current-password" required>
+    <div class="actions"><button class="primary" value="ok">Connect</button></div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

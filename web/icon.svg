@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#0e1116"/>
+  <g fill="none" stroke-linecap="round" stroke-width="4">
+    <path d="M12 44 h8 v-14 h8 v8 h8 v-20 h8 v12 h8" stroke="#3fb950"/>
+  </g>
+  <text x="32" y="58" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#e6edf3">FT8</text>
+</svg>

@@ -1,0 +1,73 @@
+# ft8d configuration. Copy to config.toml and edit. All keys are optional except
+# station.callsign and station.grid; defaults are shown.
+
+[station]
+callsign = "N0CALL"
+grid = "AA00AA"                 # 4 or 6 characters; 4 go on the air
+
+[server]
+listen = "0.0.0.0"              # "127.0.0.1" if you only reach it through a reverse proxy
+port = 8073
+token = ""                      # REQUIRED unless the server is only reachable from a trusted LAN
+data_dir = "~/.local/share/ft8d" # database, ADIF log, jt9 scratch files
+retention_days = 30             # decodes older than this are pruned (QSOs are kept forever)
+
+[radio]
+backend = "qmx"                 # qmx | hamlib | none | sim
+port = "auto"                   # qmx: serial port; auto = /dev/serial/by-id/*QRP_Labs* or ttyACM0
+rigctld = "127.0.0.1:4532"      # hamlib: a running rigctld
+rigctld_args = []               # hamlib: or let ft8d start it, e.g. ["-m", "2014", "-r", "/dev/ttyUSB0", "-s", "9600"]
+hamlib_mode = "PKTUSB"          # hamlib: mode set together with the frequency ("" = leave alone)
+ptt = "cat"                     # cat | vox
+ptt_lead_s = 0.2                # key PTT this long before the audio starts
+
+[audio]
+backend = "pulse"               # pulse (PipeWire/PulseAudio, parecord/pacat) | alsa (arecord/aplay)
+input = "match:QRP_Labs"        # match:<substring> picks the first matching source; or a full name
+output = "match:QRP_Labs"   # with backend = "alsa" use e.g. "plughw:CARD=Transceiver"
+rate = 48000
+tx_level = 0.95                 # QMX: needs near-full-scale audio or it shows "E" and never keys
+set_sink_volume = true          # force the output to 100 %, unmuted, before each transmission
+alsa_capture_switch = "Transceiver:Digital In"  # QMX: re-armed on every (re)start; "" to disable
+latency_s = 0.05                # playback latency compensation
+
+[decoder]
+jt9 = ""                        # path to WSJT-X's jt9 (default: from PATH)
+ft8code = ""                    # path to WSJT-X's ft8code (default: from PATH)
+depth = 3                       # 1 fast .. 3 deepest (WSJT-X "Deep")
+fast_depth = 2                  # parallel quicker pass, used for the TX decision when depth 3 runs late (0 = off)
+decode_at_s = 13.6              # seconds into the slot to start decoding
+keep_wav = false                # keep every slot as a WAV in data_dir/jt9 (debugging)
+
+[bands]
+start = "20m"
+tx = ["40m", "20m"]             # TX is refused on any band not listed - list only bands your antenna takes
+hop = []                        # e.g. ["40m", "20m"]: rotate on a wall-clock schedule
+hop_minutes = 30
+
+[auto]
+mode = "monitor"                # monitor | hunt | cq
+arm_on_start = false            # TX stays disarmed after a restart unless true
+tx_freq = 0                     # audio Hz; 0 = pick a clear frequency automatically
+max_tries = 5                   # repeats of one QSO step before giving up
+cq_modifier = ""                # "", "DX", "POTA", "EU", ...
+cq_parity = "auto"              # auto | even | odd
+cq_watchdog = 20                # CQs in a row without any answer before pausing (0 = never)
+cq_pause_min = 10
+hunt_filter = "new_band"        # new_band | new_call | new_grid | new_dxcc_band | new_dxcc
+hunt_min_snr = -20
+hunt_dupes = false
+hunt_cq_mods = ["POTA", "SOTA", "WWFF", "IOTA", "QRP"]  # CQ modifiers hunt mode will answer
+hunt_retry_min = 15             # leave a station alone this long after giving up on it
+operator_timeout_min = 0        # disarm TX if no client has been connected for this long (0 = off)
+require_ntp = true              # refuse to TX while the clock is not NTP-synchronised
+
+[pskreporter]
+upload = false                  # send what we decode to pskreporter.info (like WSJT-X does)
+antenna = ""
+heard_lookup = true             # every 10 min, ask pskreporter.info who heard us in the last hour
+
+[sim]                           # only used with --sim
+seed = 0
+cq_stations = 6
+callers = 6

@@ -1,0 +1,60 @@
+"""A pseudo-terminal that answers like a QMX's Kenwood CAT, for testing QmxRadio."""
+
+import os
+import pty
+import threading
+
+
+class FakeQmx:
+    def __init__(self, sideband="1", model="QMX"):
+        self.model = model
+        self.master, slave = pty.openpty()
+        self.path = os.ttyname(slave)
+        self.slave = slave
+        self.fa = 7_074_000
+        self.md = "6"
+        self.q1 = sideband          # starts on LSB to exercise the Q10 assertion
+        self.tx = False
+        self.log = []
+        self.saw_crlf = False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _reply(self, cmd):
+        self.log.append(cmd)
+        if cmd == "FA":
+            return f"FA{self.fa:011d};"
+        if cmd.startswith("FA"):
+            self.fa = int(cmd[2:])
+        elif cmd == "MD":
+            return f"MD{self.md};"
+        elif cmd.startswith("MD"):
+            self.md = cmd[2:]
+        elif cmd == "VN":
+            return "VN1_04_007QMX;" if self.model == "QMX" else "VN1_10;"
+        elif cmd == "Q1":
+            return f"Q1{self.q1}\0;"
+        elif cmd.startswith("Q1"):
+            self.q1 = cmd[2:]
+        elif cmd == "TX":
+            self.tx = True
+        elif cmd == "RX":
+            self.tx = False
+        elif cmd == "TQ":
+            return f"TQ{int(self.tx)};"
+        return None
+
+    def _run(self):
+        buf = b""
+        while True:
+            try:
+                data = os.read(self.master, 256)
+            except OSError:
+                return
+            if b"\r" in data or b"\n" in data:
+                self.saw_crlf = True
+            buf += data
+            while b";" in buf:
+                cmd, _, buf = buf.partition(b";")
+                r = self._reply(cmd.decode())
+                if r:
+                    os.write(self.master, r.encode())

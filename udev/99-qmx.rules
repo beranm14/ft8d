@@ -1,0 +1,3 @@
+# QRP Labs QMX: keep ModemManager away from the CAT port. Its AT probes end in CR,
+# and a CR drops the QMX into its terminal menu, after which CAT stops answering.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="a34c", ENV{ID_MM_DEVICE_IGNORE}="1"

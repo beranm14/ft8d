@@ -1,0 +1,372 @@
+"""python -m unittest discover -s tests -v"""
+
+import asyncio
+import os
+import tempfile
+import time
+import unittest
+
+import numpy as np
+
+from ft8d import adif, config
+from ft8d.audio import Capture
+from ft8d.codec import Decoder, encode, parse_jt9_output
+from ft8d.cty import Cty
+from ft8d.dsp import ft8_waveform, resample_to_12k
+from ft8d.freqpick import FreqPicker
+from ft8d.geo import distance_km, grid_to_latlon, latlon_to_grid
+from ft8d.message import parse, qso_message
+from ft8d.sequencer import Sequencer
+from ft8d.store import Store
+
+
+class MessageTests(unittest.TestCase):
+    def test_cq(self):
+        m = parse("CQ PA9XYZ JO22")
+        self.assertEqual((m.kind, m.frm, m.grid, m.cq_mod), ("cq", "PA9XYZ", "JO22", None))
+        m = parse("CQ DX JA1XYZ PM95")
+        self.assertEqual((m.cq_mod, m.frm, m.grid), ("DX", "JA1XYZ", "PM95"))
+        m = parse("CQ I/PA9XYZ")
+        self.assertEqual((m.kind, m.frm, m.grid), ("cq", "I/PA9XYZ", None))
+
+    def test_std(self):
+        cases = {
+            "PA9XYZ W1AW FN31": ("grid", None),
+            "PA9XYZ W1AW -12": ("report", -12),
+            "PA9XYZ W1AW R+05": ("rreport", 5),
+            "PA9XYZ W1AW RR73": ("rr73", None),
+            "PA9XYZ W1AW RRR": ("rrr", None),
+            "PA9XYZ W1AW 73": ("73", None),
+            "PA9XYZ W1AW": ("none", None),
+        }
+        for text, (extra, rpt) in cases.items():
+            m = parse(text)
+            self.assertEqual((m.kind, m.to, m.frm, m.extra, m.report), ("std", "PA9XYZ", "W1AW", extra, rpt), text)
+            self.assertTrue(m.is_to("PA9XYZ"))
+
+    def test_hashed_and_free(self):
+        m = parse("<PA9XYZ> W1AW -10")
+        self.assertTrue(m.is_to("PA9XYZ"))
+        self.assertEqual(parse("TNX 73 GL").kind, "free")
+        self.assertEqual(parse("W1AW RR73; PA9XYZ <K1JT> -12").kind, "multi")
+
+    def test_qso_messages_encode(self):
+        for me, dx in (("PA9XYZ", "W1AW"), ("I/PA9XYZ", "W1AW"), ("PA9XYZ", "PJ4/K1ABC")):
+            for step in (1, 2, 3, 4, 5):
+                text = qso_message(step, dx, me, "JO22", -7)
+                tones, _ = encode(text)
+                self.assertEqual(len(tones), 79, text)
+            encode(qso_message(6, None, me, "JO22"))
+
+
+class GeoCtyTests(unittest.TestCase):
+    def test_grid(self):
+        lat, lon = grid_to_latlon("JO22DB")
+        self.assertEqual(latlon_to_grid(lat, lon), "JO22DB")
+        self.assertAlmostEqual(distance_km(grid_to_latlon("JO22"), grid_to_latlon("FN31")), 5740, delta=150)
+        self.assertIsNone(grid_to_latlon("RR73x"))
+
+    def test_cty(self):
+        c = Cty()
+        self.assertEqual(c.lookup("PA9XYZ").name, "Netherlands")
+        self.assertEqual(c.lookup("I/PA9XYZ").name, "Italy")
+        self.assertEqual(c.lookup("PA9XYZ/P").name, "Netherlands")
+        self.assertEqual(c.lookup("W1AW").cont, "NA")
+        self.assertEqual(c.lookup("JA1XYZ").name, "Japan")
+
+
+class CodecTests(unittest.TestCase):
+    def test_parse_output(self):
+        out = ("000000 -15 -0.0 1500 ~  CQ W1AW FN31                            \n"
+               "000000  -3  0.2  800 ~  PA9XYZ W1AW R-12                   a2\n"
+               "<DecodeFinished>   0   2        0\n")
+        d = parse_jt9_output(out, 100)
+        self.assertEqual([x.text for x in d], ["CQ W1AW FN31", "PA9XYZ W1AW R-12"])
+        self.assertEqual(d[1].ap, "a2")
+        self.assertEqual(d[1].freq, 800)
+
+    def test_roundtrip_48k(self):
+        """Our GFSK at 48 kHz, plus DC and noise like the QMX, decimated, decoded by jt9."""
+        fs, sigma = 48000, 0.01
+        rng = np.random.default_rng(3)
+        x = rng.normal(0, sigma, 15 * fs) + 0.11
+        for text, f, snr in (("CQ PA9XYZ JO22", 1000, -8), ("PA9XYZ K1ABC FN42", 2000, -16)):
+            tones, _ = encode(text)
+            a = np.sqrt(2 * sigma ** 2 * (2500 / (fs / 2)) * 10 ** (snr / 10))
+            w = ft8_waveform(tones, f, fs, a)
+            x[fs // 2:fs // 2 + len(w)] += w
+        y = resample_to_12k(x[:int(13.5 * fs)], fs)
+        with tempfile.TemporaryDirectory() as d:
+            dec = Decoder(d, depth=2)
+            res = asyncio.run(dec.decode(y, 1_800_000_000, "PA9XYZ", "JO22DB"))
+        got = {r.text: r for r in res}
+        self.assertIn("CQ PA9XYZ JO22", got)
+        self.assertIn("PA9XYZ K1ABC FN42", got)
+        self.assertAlmostEqual(got["CQ PA9XYZ JO22"].dt, 0.0, delta=0.15)
+        self.assertAlmostEqual(got["CQ PA9XYZ JO22"].snr, -8, delta=3)
+
+
+class CaptureTimingTests(unittest.TestCase):
+    def test_slot_cut_is_aligned(self):
+        cfg = config.load()
+        cap = Capture(cfg)
+        rate = cap.rate
+        t_start = 1_800_000_000.0
+        # sample k carries value k/rate (= its own timestamp offset); reads arrive with jitter
+        rng = np.random.default_rng(0)
+        k = 0
+        while k < 20 * rate:
+            n = 960
+            x = (np.arange(k, k + n) / rate).astype(np.float32)
+            cap._append(x, t_start + (k + n) / rate + 0.02 + rng.uniform(0, 0.03))
+            k += n
+        seg = cap.raw(t_start + 3.0, 1.0)
+        self.assertIsNotNone(seg)
+        self.assertAlmostEqual(float(seg[0]), 3.0, delta=0.025)
+
+
+def _cfg():
+    cfg = config.load()
+    cfg["station"].update(callsign="PA9XYZ", grid="JO22DB")
+    return cfg
+
+
+class FakeDecode:
+    def __init__(self, slot, text, snr=-10, freq=1200):
+        self.slot, self.text, self.snr, self.freq, self.dt = slot, text, snr, freq, 0.1
+        self.msg = parse(text)
+
+
+class SequencerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.tmp, "t.db"))
+        self.logged = []
+        self.seq = Sequencer(_cfg(), self.store, Cty(), FreqPicker(),
+                             on_log=lambda q: (self.store.add_qso(q), self.logged.append(q)))
+
+    def test_disarmed_never_transmits(self):
+        self.seq.set_mode("cq")
+        self.assertIsNone(self.seq.on_decodes(1_800_000_000, [], "20m"))
+
+    def test_tx_refused_on_unlisted_band(self):
+        self.seq.set_mode("cq")
+        self.seq.arm(True)
+        self.assertIsNone(self.seq.on_decodes(1_800_000_000, [], "15m"))
+
+    def test_cq_qso_by_the_book(self):
+        s = self.seq
+        s.set_mode("cq")
+        s.arm(True)
+        t = 1_800_000_010 // 30 * 30        # even slot
+        p = s.on_decodes(t - 15, [], "20m")
+        self.assertEqual(p.text, "CQ PA9XYZ JO22")
+        s.on_tx(p, True, 14_074_000)
+        p = s.on_decodes(t + 15, [FakeDecode(t + 15, "PA9XYZ W1AW FN31", snr=-14)], "20m")
+        self.assertEqual(p.text, "W1AW PA9XYZ -14")
+        s.on_tx(p, True, 14_074_000)
+        p = s.on_decodes(t + 45, [FakeDecode(t + 45, "PA9XYZ W1AW R-09")], "20m")
+        self.assertEqual(p.text, "W1AW PA9XYZ RR73")
+        s.on_tx(p, True, 14_074_000)
+        self.assertEqual(len(self.logged), 1)
+        self.assertEqual((self.logged[0]["rst_sent"], self.logged[0]["rst_rcvd"]), ("-14", "-09"))
+        p = s.on_decodes(t + 75, [FakeDecode(t + 75, "PA9XYZ W1AW 73")], "20m")
+        self.assertEqual(p.text, "CQ PA9XYZ JO22")
+        self.assertEqual(len(self.logged), 1)
+
+    def test_hunt_answers_and_gives_up(self):
+        s = self.seq
+        s.set_mode("hunt")
+        s.arm(True)
+        t = 1_800_000_010 // 30 * 30
+        p = s.on_decodes(t, [FakeDecode(t, "CQ JA1XYZ PM95", snr=-12)], "20m")
+        self.assertEqual(p.text, "JA1XYZ PA9XYZ JO22")
+        sent = 0
+        while p and p.call == "JA1XYZ":
+            s.on_tx(p, True, 14_074_000)
+            sent += 1
+            t += 30
+            p = s.on_decodes(t, [FakeDecode(t, "CQ JA1XYZ PM95")], "20m")
+        self.assertEqual(sent, 5)
+        self.assertIn("JA1XYZ", s.cooldown)
+        self.assertEqual(self.logged, [])
+
+    def test_hunt_skips_worked_and_wrong_cq_modifier(self):
+        s = self.seq
+        s.set_mode("hunt")
+        s.arm(True)
+        self.store.add_qso({"start": 1, "end": 2, "call": "W1AW", "grid": "FN31", "band": "20m",
+                            "freq": None, "mode": "FT8", "rst_sent": "-1", "rst_rcvd": "-1",
+                            "my_call": "PA9XYZ", "my_grid": "JO22DB", "country": None, "prefix": "K",
+                            "cont": "NA", "dist_km": None, "role": "cq", "auto": 1, "comment": None})
+        t = 1_800_000_010 // 30 * 30
+        self.assertIsNone(s.on_decodes(t, [FakeDecode(t, "CQ W1AW FN31")], "20m"))
+        self.assertIsNone(s.on_decodes(t + 30, [FakeDecode(t + 30, "CQ NA K1ABC FN42")], "20m"))
+        self.assertIsNone(s.on_decodes(t + 60, [FakeDecode(t + 60, "CQ DX DL1ABC JO62")], "20m"))
+        p = s.on_decodes(t + 90, [FakeDecode(t + 90, "CQ DX K1ABC FN42")], "20m")
+        self.assertEqual(p.text, "K1ABC PA9XYZ JO22")
+
+    def test_unresolved_hash_from_partner_continues_qso(self):
+        s = self.seq
+        s.set_mode("cq")
+        s.arm(True)
+        t = 1_800_000_010 // 30 * 30
+        p = s.on_decodes(t - 15, [], "20m")
+        s.on_tx(p, True, 14_074_000)
+        p = s.on_decodes(t + 15, [FakeDecode(t + 15, "<PA9XYZ> F/G4ABC", snr=-10, freq=1499)], "20m")
+        self.assertEqual(p.text, "<F/G4ABC> PA9XYZ -10")
+        s.on_tx(p, True, 14_074_000)
+        p = s.on_decodes(t + 45, [FakeDecode(t + 45, "PA9XYZ <...> R+06", freq=1501),
+                                  FakeDecode(t + 45, "PA9XYZ <...> -12", freq=2400)], "20m")
+        self.assertEqual(p.text, "F/G4ABC <PA9XYZ> RR73")
+        s.on_tx(p, True, 14_074_000)
+        self.assertEqual(self.logged[-1]["call"], "F/G4ABC")
+        self.assertEqual(self.logged[-1]["rst_rcvd"], "+06")
+
+    def test_hold_finishes_qso_but_starts_nothing_new(self):
+        s = self.seq
+        s.set_mode("hunt")
+        s.arm(True)
+        t = 1_800_000_010 // 30 * 30
+        p = s.on_decodes(t, [FakeDecode(t, "CQ JA1XYZ PM95")], "20m")
+        s.on_tx(p, True, 14_074_000)
+        s.hold = True
+        p = s.on_decodes(t + 30, [FakeDecode(t + 30, "PA9XYZ JA1XYZ -05"), FakeDecode(t + 30, "CQ K1ABC FN42")], "20m")
+        self.assertEqual(p.text, "JA1XYZ PA9XYZ R-10")
+        s.on_tx(p, True, 14_074_000)
+        p = s.on_decodes(t + 60, [FakeDecode(t + 60, "PA9XYZ JA1XYZ RR73"), FakeDecode(t + 60, "CQ K1ABC FN42")], "20m")
+        self.assertEqual(p.text, "JA1XYZ PA9XYZ 73")
+        s.on_tx(p, True, 14_074_000)
+        self.assertIsNone(s.on_decodes(t + 90, [FakeDecode(t + 90, "CQ K1ABC FN42")], "20m"))
+
+    def test_halt_clears_qso(self):
+        s = self.seq
+        s.set_mode("hunt")
+        s.arm(True)
+        t = 1_800_000_010 // 30 * 30
+        self.assertIsNotNone(s.on_decodes(t, [FakeDecode(t, "CQ JA1XYZ PM95")], "20m"))
+        s.halt()
+        self.assertFalse(s.tx_enabled)
+        self.assertIsNone(s.qso)
+        self.assertIsNone(s.on_decodes(t + 30, [FakeDecode(t + 30, "PA9XYZ JA1XYZ -05")], "20m"))
+
+
+class AdifTests(unittest.TestCase):
+    def test_record(self):
+        rec = adif.qso_record({"start": 1_800_000_000, "end": 1_800_000_090, "call": "W1AW",
+                               "grid": "FN31", "band": "20m", "freq": 14_075_500, "mode": "FT8",
+                               "rst_sent": "-10", "rst_rcvd": "+02", "my_call": "PA9XYZ",
+                               "my_grid": "JO22DB"})
+        self.assertIn("<CALL:4>W1AW", rec)
+        self.assertIn("<FREQ:9>14.075500", rec)
+        self.assertIn("<RST_RCVD:3>+02", rec)
+        self.assertTrue(rec.endswith("<EOR>\n"))
+        self.assertIn(time.strftime("<QSO_DATE:8>%Y%m%d", time.gmtime(1_800_000_000)), rec)
+
+
+
+class QmxCatTests(unittest.TestCase):
+    def test_tune_asserts_usb_and_ptt(self):
+        from ft8d.radio import QmxRadio
+        from tests.fake_qmx import FakeQmx
+        fake = FakeQmx(sideband="1")
+        cfg = config.load()
+        cfg["radio"]["port"] = fake.path
+        r = QmxRadio(cfg)
+        r.open()
+        self.assertEqual(r.dial, 7_074_000)
+        self.assertEqual(r.set_dial(14_074_000), 14_074_000)
+        self.assertEqual((fake.fa, fake.md, fake.q1), (14_074_000, "6", "0"))
+        r.ptt(True)
+        time.sleep(0.05)
+        self.assertTrue(fake.tx)
+        r.ptt(False)
+        self.assertFalse(fake.tx)
+        self.assertEqual(r.get_dial(), 14_074_000)
+        self.assertFalse(fake.saw_crlf, "QmxRadio sent CR/LF - that drops a QMX into terminal mode")
+        r.close()
+
+    def test_qdx_gets_no_qmx_commands(self):
+        from ft8d.radio import QmxRadio
+        from tests.fake_qmx import FakeQmx
+        fake = FakeQmx(sideband="1", model="QDX")
+        cfg = config.load()
+        cfg["radio"]["port"] = fake.path
+        r = QmxRadio(cfg)
+        r.open()
+        self.assertEqual(r.model, "QDX")
+        r.set_dial(14_074_000)
+        self.assertEqual(fake.fa, 14_074_000)
+        self.assertFalse([c for c in fake.log if c.startswith(("MD", "Q"))], fake.log)
+        r.close()
+
+
+class FreqPickerTests(unittest.TestCase):
+    def test_avoids_signals_and_low_edge(self):
+        fp = FreqPicker()
+        fp.observe(0, [1480, 1500, 1530, 600, 2000])
+        f = fp.pick(0, prefer=1500)
+        self.assertTrue(400 <= f <= 2650)
+        self.assertTrue(all(abs(f - g) >= 60 for g in (1480, 1500, 1530, 600, 2000)), f)
+
+    def test_falls_back_to_other_parity(self):
+        fp = FreqPicker()
+        fp.observe(1, [1480, 1500, 1530])
+        f = fp.pick(0, prefer=1500)
+        self.assertTrue(all(abs(f - g) >= 60 for g in (1480, 1500, 1530)), f)
+
+
+QFT8_STYLE = """qFT8 ADIF Export (qFT8.com)
+<adif_ver:5>3.1.6
+<eoh>
+<call:5>K1ABC <qso_date:8>20260823 <time_on:6>100945 <time_off:6>101513 <qso_date_off:8>20260823 <band:3>20m <mode:3>FT8 <rst_sent:2>-7 <rst_rcvd:2>-7 <gridsquare:4>FN42 <station_callsign:6>PA9XYZ <freq:6>14.076 <comment:12>QSO by qFT8 <eor>
+<call:6>JA1XYZ <qso_date:8>20260823 <time_on:4>1037 <mode:4>MFSK <submode:3>FT4 <freq:6>7.0475 <rst_sent:3>-10 <rst_rcvd:3>-19 <eor>
+<call:4>W1AW <qso_date:8>20260824 <time_on:6>120000 <band:3>40m <mode:3>SSB <gridsquare:6>FN31pr<eor>
+<qso_date:8>20260824 <time_on:6>120000 <band:3>40m<eor>
+"""
+
+
+class AdifImportTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Store(os.path.join(tempfile.mkdtemp(), "t.db"))
+        self.cty = Cty()
+
+    def rows(self, text=QFT8_STYLE):
+        return [q for q in (adif.to_qso(r, self.cty, grid_to_latlon("JO22DB")) for r in adif.parse(text)) if q]
+
+    def test_parse_qft8_style(self):
+        recs = adif.parse(QFT8_STYLE)
+        self.assertEqual(len(recs), 4)
+        rows = self.rows()
+        self.assertEqual([r["call"] for r in rows], ["K1ABC", "JA1XYZ", "W1AW"])
+        k, ja, w = rows
+        self.assertEqual((k["band"], k["mode"], k["rst_sent"], k["freq"]), ("20m", "FT8", "-7", 14_076_000))
+        self.assertEqual(k["end"] - k["start"], 328)
+        self.assertEqual((ja["band"], ja["mode"], ja["grid"]), ("40m", "FT4", None))
+        self.assertEqual((w["grid"], w["country"], w["mode"]), ("FN31PR", "United States", "SSB"))
+
+    def test_import_dedupes_and_counts_as_worked(self):
+        self.assertEqual(self.store.import_qsos(self.rows(), "import:a.adi"), (3, 0))
+        self.assertEqual(self.store.import_qsos(self.rows(), "import:a.adi"), (0, 3))
+        self.assertTrue(self.store.worked("K1ABC", "20m"))
+        self.assertFalse(self.store.worked("K1ABC", "40m"))
+        self.assertTrue(self.store.worked("W1AW"))
+        self.assertEqual(self.store.all_qsos(), [])
+        self.assertEqual(len(self.store.all_qsos(include_imported=True)), 3)
+        self.assertEqual(self.store.imported_summary(), [{"file": "a.adi", "qsos": 3}])
+        self.assertEqual(self.store.delete_imported(), 3)
+        self.assertFalse(self.store.worked("K1ABC", "20m"))
+
+    def test_hunt_skips_imported_station(self):
+        self.store.import_qsos(self.rows(), "import:a.adi")
+        seq = Sequencer(_cfg(), self.store, self.cty, FreqPicker())
+        seq.set_mode("hunt")
+        seq.arm(True)
+        t = 1_800_000_010 // 30 * 30
+        self.assertIsNone(seq.on_decodes(t, [FakeDecode(t, "CQ K1ABC FN42")], "20m"))
+        p = seq.on_decodes(t + 30, [FakeDecode(t + 30, "CQ K1ABC FN42")], "40m")
+        self.assertEqual(p.text, "K1ABC PA9XYZ JO22")
+
+
+if __name__ == "__main__":
+    unittest.main()

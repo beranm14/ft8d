@@ -1,0 +1,4 @@
+.venv/
+config.toml
+__pycache__/
+*.pyc

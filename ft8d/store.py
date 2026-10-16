@@ -1,0 +1,207 @@
+"""SQLite storage: every decode, every QSO, every transmission, and an activity log."""
+
+import sqlite3
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS decodes (
+  id INTEGER PRIMARY KEY, slot INTEGER NOT NULL, band TEXT, dial INTEGER,
+  freq INTEGER, snr INTEGER, dt REAL, text TEXT, ap TEXT, kind TEXT,
+  to_call TEXT, from_call TEXT, grid TEXT, country TEXT, prefix TEXT,
+  cont TEXT, dist_km REAL);
+CREATE INDEX IF NOT EXISTS decodes_slot ON decodes(slot);
+CREATE INDEX IF NOT EXISTS decodes_from ON decodes(from_call);
+CREATE TABLE IF NOT EXISTS qsos (
+  id INTEGER PRIMARY KEY, start INTEGER, end INTEGER, call TEXT, grid TEXT,
+  band TEXT, freq INTEGER, mode TEXT, rst_sent TEXT, rst_rcvd TEXT,
+  my_call TEXT, my_grid TEXT, country TEXT, prefix TEXT, cont TEXT,
+  dist_km REAL, role TEXT, auto INTEGER, comment TEXT);
+CREATE INDEX IF NOT EXISTS qsos_call ON qsos(call);
+CREATE TABLE IF NOT EXISTS tx (
+  id INTEGER PRIMARY KEY, slot INTEGER, band TEXT, dial INTEGER, freq INTEGER,
+  text TEXT, reason TEXT);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY, ts REAL, level TEXT, text TEXT);
+CREATE TABLE IF NOT EXISTS calls (
+  call TEXT PRIMARY KEY, grid TEXT, last_seen INTEGER);
+"""
+
+
+class Store:
+    def __init__(self, path):
+        self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(qsos)")}
+        if "source" not in cols:
+            self.db.execute("ALTER TABLE qsos ADD COLUMN source TEXT")
+        self._reload_worked()
+
+    def _reload_worked(self):
+        self.worked_calls = set()
+        self.worked_prefix = set()
+        self.worked_grid = set()
+        for r in self.db.execute("SELECT call, band, prefix, grid FROM qsos"):
+            self._remember(r["call"], r["band"], r["prefix"], r["grid"])
+
+    def _remember(self, call, band, prefix, grid):
+        self.worked_calls.add((call, band))
+        self.worked_calls.add((call, None))
+        if prefix:
+            self.worked_prefix.add((prefix, band))
+            self.worked_prefix.add((prefix, None))
+        if grid:
+            self.worked_grid.add((grid[:4], band))
+            self.worked_grid.add((grid[:4], None))
+
+    # ---- worked-before ------------------------------------------------------------
+    def worked(self, call, band=None):
+        return (call, band) in self.worked_calls
+
+    def worked_entity(self, prefix, band=None):
+        return (prefix, band) in self.worked_prefix
+
+    def worked_square(self, grid, band=None):
+        return bool(grid) and (grid[:4], band) in self.worked_grid
+
+    # ---- writes -------------------------------------------------------------------
+    def add_decodes(self, rows):
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO decodes (slot, band, dial, freq, snr, dt, text, ap, kind, to_call,"
+                " from_call, grid, country, prefix, cont, dist_km) VALUES"
+                " (:slot,:band,:dial,:freq,:snr,:dt,:text,:ap,:kind,:to,:from,:grid,:country,"
+                " :prefix,:cont,:dist_km)", rows)
+            for r in rows:
+                if r.get("grid") and r.get("from") and r["kind"] in ("cq", "std"):
+                    self.db.execute(
+                        "INSERT INTO calls (call, grid, last_seen) VALUES (?,?,?) ON CONFLICT(call)"
+                        " DO UPDATE SET grid=excluded.grid, last_seen=excluded.last_seen",
+                        (r["from"].strip("<>"), r["grid"], r["slot"]))
+
+    def grid_of(self, call):
+        r = self.db.execute("SELECT grid FROM calls WHERE call=?", (call,)).fetchone()
+        return r["grid"] if r else None
+
+    def add_qso(self, q):
+        cur = self.db.execute(
+            "INSERT INTO qsos (start, end, call, grid, band, freq, mode, rst_sent, rst_rcvd,"
+            " my_call, my_grid, country, prefix, cont, dist_km, role, auto, comment, source) VALUES"
+            " (:start,:end,:call,:grid,:band,:freq,:mode,:rst_sent,:rst_rcvd,:my_call,:my_grid,"
+            " :country,:prefix,:cont,:dist_km,:role,:auto,:comment,:source)",
+            {**q, "source": q.get("source")})
+        self._remember(q["call"], q["band"], q.get("prefix"), q.get("grid"))
+        return cur.lastrowid
+
+    def import_qsos(self, rows, source):
+        """-> (imported, duplicates). A duplicate is the same call and band within 2 minutes."""
+        imported = dupes = 0
+        with self.db:
+            for q in rows:
+                hit = self.db.execute(
+                    "SELECT 1 FROM qsos WHERE call=? AND band IS ? AND ABS(start-?) < 120",
+                    (q["call"], q["band"], q["start"])).fetchone()
+                if hit:
+                    dupes += 1
+                    continue
+                self.add_qso({**q, "source": source})
+                imported += 1
+        return imported, dupes
+
+    def imported_summary(self):
+        rows = self.db.execute("SELECT source, COUNT(*) AS n FROM qsos WHERE source LIKE 'import:%'"
+                               " GROUP BY source ORDER BY source")
+        return [{"file": r["source"][7:], "qsos": r["n"]} for r in rows]
+
+    def delete_imported(self):
+        n = self.db.execute("DELETE FROM qsos WHERE source LIKE 'import:%'").rowcount
+        self._reload_worked()
+        return n
+
+    def delete_qso(self, qid):
+        self.db.execute("DELETE FROM qsos WHERE id=?", (qid,))
+        self._reload_worked()
+
+    def add_tx(self, slot, band, dial, freq, text, reason):
+        self.db.execute("INSERT INTO tx (slot, band, dial, freq, text, reason) VALUES (?,?,?,?,?,?)",
+                        (slot, band, dial, freq, text, reason))
+
+    def add_event(self, ts, level, text):
+        self.db.execute("INSERT INTO events (ts, level, text) VALUES (?,?,?)", (ts, level, text))
+
+    def prune(self, days):
+        cutoff = int(time.time() - days * 86400)
+        with self.db:
+            self.db.execute("DELETE FROM decodes WHERE slot < ?", (cutoff,))
+            self.db.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
+            self.db.execute("DELETE FROM tx WHERE slot < ?", (cutoff,))
+
+    # ---- reads --------------------------------------------------------------------
+    def qsos(self, limit=200, offset=0, q=None):
+        sql = "SELECT * FROM qsos"
+        args = []
+        if q:
+            sql += " WHERE call LIKE ? OR country LIKE ? OR grid LIKE ? OR band = ?"
+            like = f"%{q.upper()}%"
+            args = [like, f"%{q}%", like, q.lower()]
+        sql += " ORDER BY start DESC LIMIT ? OFFSET ?"
+        return [dict(r) for r in self.db.execute(sql, args + [limit, offset])]
+
+    def qso_count(self):
+        return self.db.execute("SELECT COUNT(*) FROM qsos").fetchone()[0]
+
+    def all_qsos(self, include_imported=False):
+        sql = "SELECT * FROM qsos"
+        if not include_imported:
+            sql += " WHERE source IS NULL OR source NOT LIKE 'import:%'"
+        return [dict(r) for r in self.db.execute(sql + " ORDER BY start")]
+
+    def decodes_since(self, slot, limit=2000):
+        rows = self.db.execute("SELECT * FROM decodes WHERE slot >= ? ORDER BY slot DESC, snr DESC"
+                               " LIMIT ?", (slot, limit))
+        return [dict(r) for r in rows]
+
+    def events(self, limit=100):
+        rows = self.db.execute("SELECT ts, level, text FROM events ORDER BY id DESC LIMIT ?", (limit,))
+        return [dict(r) for r in rows]
+
+    def tx_log(self, limit=100):
+        rows = self.db.execute("SELECT * FROM tx ORDER BY id DESC LIMIT ?", (limit,))
+        return [dict(r) for r in rows]
+
+    def heard(self, since):
+        """One row per station heard since `since`, with its best known grid."""
+        rows = self.db.execute(
+            "SELECT d.from_call AS call, MAX(d.snr) AS snr, MAX(d.slot) AS last, COUNT(*) AS n,"
+            " MAX(d.dist_km) AS dist_km, d.country, d.cont, d.band,"
+            " COALESCE(MAX(d.grid), c.grid) AS grid"
+            " FROM decodes d LEFT JOIN calls c ON c.call = d.from_call"
+            " WHERE d.slot >= ? AND d.from_call IS NOT NULL AND d.from_call NOT LIKE '<%'"
+            " GROUP BY d.from_call, d.band", (since,))
+        return [dict(r) for r in rows]
+
+    def stats(self, since):
+        db = self.db
+        hourly = [dict(r) for r in db.execute(
+            "SELECT (slot/3600)*3600 AS hour, band, COUNT(*) AS decodes,"
+            " COUNT(DISTINCT from_call) AS stations FROM decodes WHERE slot >= ?"
+            " GROUP BY hour, band ORDER BY hour", (since,))]
+        countries = [dict(r) for r in db.execute(
+            "SELECT country, cont, COUNT(DISTINCT from_call) AS stations, MAX(dist_km) AS dist_km"
+            " FROM decodes WHERE slot >= ? AND country IS NOT NULL GROUP BY country"
+            " ORDER BY stations DESC", (since,))]
+        best = db.execute(
+            "SELECT from_call, grid, country, dist_km, snr, band, slot FROM decodes"
+            " WHERE slot >= ? AND dist_km IS NOT NULL ORDER BY dist_km DESC LIMIT 10", (since,))
+        bands = [dict(r) for r in db.execute(
+            "SELECT band, COUNT(*) AS qsos, COUNT(DISTINCT prefix) AS entities FROM qsos"
+            " GROUP BY band", ())]
+        totals = db.execute(
+            "SELECT COUNT(*) AS qsos, COUNT(DISTINCT call) AS calls, COUNT(DISTINCT prefix)"
+            " AS entities, COUNT(DISTINCT substr(grid,1,4)) AS grids, MAX(dist_km) AS best_km"
+            " FROM qsos").fetchone()
+        return {"hourly": hourly, "countries": countries,
+                "best_heard": [dict(r) for r in best], "qso_bands": bands,
+                "qso_totals": dict(totals)}

@@ -1,0 +1,13 @@
+[Unit]
+Description=ft8d headless FT8 station
+After=pipewire.service pipewire-pulse.service
+Wants=pipewire-pulse.service
+
+[Service]
+WorkingDirectory=%h/ft8d
+ExecStart=%h/ft8d/.venv/bin/python -m ft8d -c %h/ft8d/config.toml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

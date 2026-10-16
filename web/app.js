@@ -1,0 +1,598 @@
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const S = {
+  token: "", status: null, slots: [], txs: {}, events: [], heardBy: [],
+  ws: null, wsDelay: 1000, offset: 0, filter: "all", tab: "band",
+  waterfall: true, mapMin: 60, map: null, mapLayers: null, logQ: "",
+};
+
+/* ---------- token ---------- */
+function store(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* private mode */ } }
+function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+(function initToken() {
+  const m = location.hash.match(/token=([^&]+)/);
+  const t = location.hash.match(/tab=(\w+)/);
+  S.startTab = t ? t[1] : null;
+  if (m) { store("ft8d.token", decodeURIComponent(m[1])); history.replaceState(null, "", location.pathname); }
+  S.token = load("ft8d.token") || "";
+  S.waterfall = load("ft8d.waterfall") !== "0";
+  S.filter = load("ft8d.filter") || "all";
+})();
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {
+    ...opts,
+    headers: { "Content-Type": "application/json", ...(S.token ? { Authorization: `Bearer ${S.token}` } : {}), ...(opts.headers || {}) },
+  });
+  if (r.status === 401) { askToken(); throw new Error("unauthorized"); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+async function control(body) {
+  try {
+    const j = await api("/api/control", { method: "POST", body: JSON.stringify(body) });
+    if (j.status) onStatus(j.status);
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+function askToken() {
+  const d = $("#login-dlg");
+  if (d.open) return;
+  $("#login-token").value = "";
+  d.showModal();
+}
+$("#login-form").addEventListener("submit", () => {
+  S.token = $("#login-token").value.trim();
+  store("ft8d.token", S.token);
+  connect(true);
+});
+
+/* ---------- helpers ---------- */
+let toastT;
+function toast(msg, err = false) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "toast" + (err ? " err" : ""); t.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 3500);
+}
+const now = () => Date.now() / 1000 + S.offset;
+const hms = (t) => new Date(t * 1000).toISOString().slice(11, 19);
+const hm = (t) => new Date(t * 1000).toISOString().slice(11, 16);
+const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10);
+const parity = (slot) => Math.floor(slot / 15) % 2;
+const km = (d) => (d == null ? "" : `${Math.round(d).toLocaleString()} km`);
+const snrClass = (s) => (s >= -5 ? "snr-hi" : s >= -15 ? "snr-mid" : "snr-lo");
+const fmtSnr = (s) => (s > 0 ? "+" : "") + s;
+const mhz = (hz) => (hz / 1e6).toFixed(3);
+
+/* ---------- websocket ---------- */
+function connect(reset) {
+  if (reset && S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
+  if (S.ws) return;
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/api/ws${S.token ? "?token=" + encodeURIComponent(S.token) : ""}`);
+  ws.binaryType = "arraybuffer";
+  S.ws = ws;
+  setConn("wait");
+  ws.onopen = () => {
+    S.wsDelay = 1000; setConn("on");
+    ws.send(JSON.stringify({ type: "waterfall", on: S.waterfall && !document.hidden }));
+  };
+  ws.onmessage = (ev) => (typeof ev.data === "string" ? onJson(JSON.parse(ev.data)) : onWaterfall(ev.data));
+  ws.onclose = async () => {
+    S.ws = null; setConn("off");
+    try { await api("/api/state"); } catch (e) { if (e.message === "unauthorized") return; }
+    setTimeout(connect, S.wsDelay); S.wsDelay = Math.min(S.wsDelay * 2, 15000);
+  };
+}
+setInterval(() => S.ws && S.ws.readyState === 1 && S.ws.send('{"type":"ping"}'), 60000);
+document.addEventListener("visibilitychange", () => {
+  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "waterfall", on: S.waterfall && !document.hidden }));
+});
+function setConn(st) { $("#conn").className = "conn" + (st === "on" ? " on" : st === "off" ? " off" : ""); }
+
+function onJson(m) {
+  switch (m.type) {
+    case "snapshot":
+      S.slots = m.slots.slice().reverse();
+      S.events = m.events.slice().reverse();
+      S.heardBy = m.heard_by || [];
+      onStatus(m.status); renderSlots(); renderEvents();
+      if (S.tab === "log") loadLog();
+      break;
+    case "status": onStatus(m); break;
+    case "decodes":
+      S.slots.unshift({ slot: m.slot, band: m.band, decodes: m.decodes });
+      S.slots = S.slots.slice(0, 12);
+      renderSlots();
+      break;
+    case "decodes_more": {
+      const s = S.slots.find((x) => x.slot === m.slot);
+      if (s) { s.decodes.push(...m.decodes); renderSlots(); }
+      break;
+    }
+    case "tx":
+      S.txs[m.slot] = m;
+      for (const k of Object.keys(S.txs)) if (+k < m.slot - 300) delete S.txs[k];
+      renderSlots();
+      break;
+    case "event":
+      S.events.unshift(m); S.events = S.events.slice(0, 300); renderEvents();
+      if (m.level === "error" || (m.level === "warn" && /blocked|HALT|disarmed|paused/.test(m.text))) toast(m.text, m.level === "error");
+      break;
+    case "qso_logged":
+      toast(`QSO logged: ${m.qso.call} ${m.qso.band}`);
+      if (S.tab === "log") loadLog();
+      if (S.tab === "stats") loadStats();
+      break;
+    case "heard_by":
+      S.heardBy = m.items; if (S.tab === "map") loadMap(); break;
+  }
+}
+
+/* ---------- status ---------- */
+const MODE_HINT = {
+  monitor: "Listening. Nothing is transmitted unless you tap a station and call it.",
+  hunt: "Answers CQs by itself and completes the QSO.",
+  cq: "Calls CQ and works whoever answers, then calls CQ again.",
+};
+function onStatus(st) {
+  S.status = st;
+  S.offset = st.time - Date.now() / 1000;
+  $("#mycall").textContent = st.callsign;
+  $("#band").textContent = st.band;
+  $("#dial").textContent = mhz(st.dial);
+  document.title = `${st.callsign} ${st.band} · FT8 Station`;
+  $$(".seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === st.mode));
+  $$(".seg button").forEach((b) => b.setAttribute("aria-checked", b.dataset.mode === st.mode));
+  const hint = { hunt: `Answers CQs by itself (${filterLabel(st.hunt_filter)}, SNR ≥ ${st.hunt_min_snr}) and completes the QSO.` };
+  $("#mode-hint").textContent = (hint[st.mode] || MODE_HINT[st.mode]) + (st.tx_enabled || st.mode === "monitor" ? "" : " Arm TX to start.");
+  const arm = $("#arm");
+  arm.checked = st.tx_enabled;
+  arm.disabled = !st.tx_allowed && !st.tx_enabled;
+  $("#arm-label").textContent = st.tx_enabled ? "TX armed" : "TX safe";
+  const pill = $("#tx-pill");
+  if (st.transmitting) { pill.className = "pill tx"; pill.textContent = "TX " + st.transmitting.text; }
+  else if (st.tx_enabled) { pill.className = "pill armed"; pill.textContent = "ARMED"; }
+  else { pill.className = "pill rx"; pill.textContent = "RX"; }
+  $("#halt").classList.toggle("hot", !!st.transmitting);
+  $("#log-count").textContent = st.qso_count || "";
+  renderBanner(st); renderQso(st.qso); renderMarks(); renderSysinfo(st);
+  if (!$("#settings").dataset.dirty) fillSettings(st);
+}
+function filterLabel(f) {
+  return { new_band: "not worked on this band", new_call: "never worked", new_grid: "new grids", new_dxcc_band: "new DXCC on band", new_dxcc: "new DXCC" }[f] || f;
+}
+function renderBanner(st) {
+  const msgs = [];
+  if (!st.radio.connected) msgs.push(`Radio not connected${st.radio.error ? ": " + st.radio.error : ""}`);
+  if (!st.audio.ok) msgs.push(`Audio: ${st.audio.error || "not running"}`);
+  if (st.ntp === false) msgs.push("System clock is not NTP-synchronised. FT8 needs ±1 s, so TX is refused.");
+  if (!st.tx_allowed && st.mode !== "monitor") msgs.push(`TX is not allowed on ${st.band} (allowed: ${st.tx_bands.join(", ")}).`);
+  if (st.cq_paused_until && st.cq_paused_until > now() && st.mode === "cq") msgs.push(`CQ paused until ${hm(st.cq_paused_until)}Z: nobody answered.`);
+  if (st.sim) msgs.push("SIMULATION: virtual band, nothing goes on the air.");
+  const b = $("#banner");
+  b.hidden = !msgs.length;
+  b.innerHTML = msgs.map(esc).join("<br>");
+}
+function renderQso(q) {
+  const el = $("#qso");
+  el.hidden = !q;
+  if (!q) return;
+  $("#qso-call").textContent = q.call;
+  $("#qso-grid").textContent = q.grid || "";
+  $("#qso-meta").textContent = [q.country, km(q.dist_km), q.role === "cq" ? "answered our CQ" : "we called", q.auto ? "auto" : "manual"].filter(Boolean).join(" · ");
+  $$("#qso-steps li").forEach((li, i) => { li.className = i + 1 < q.step ? "done" : i + 1 === q.step ? "now" : ""; });
+  const parts = [`try ${q.tries}`, `TX ${q.tx_freq} Hz`];
+  if (q.their_freq) parts.push(`they ${q.their_freq} Hz ${q.their_snr != null ? fmtSnr(q.their_snr) + " dB" : ""}`);
+  if (q.rst_sent) parts.push(`sent ${q.rst_sent}`);
+  if (q.rst_rcvd) parts.push(`rcvd ${q.rst_rcvd}`);
+  if (q.logged) parts.push("LOGGED");
+  $("#qso-info").textContent = parts.join(" · ");
+}
+
+/* ---------- slot clock ---------- */
+setInterval(() => {
+  const t = now();
+  $("#utc").textContent = hms(t);
+  const slot = Math.floor(t / 15) * 15;
+  const f = $("#slot-fill");
+  f.style.width = `${((t - slot) / 15) * 100}%`;
+  const tx = S.status && S.status.transmitting && S.status.transmitting.slot === slot;
+  f.className = tx ? "tx" : parity(slot) ? "odd" : "";
+}, 200);
+
+/* ---------- waterfall ---------- */
+const WF = { cv: $("#wf"), ctx: null, pal: null, lastSlot: 0 };
+WF.ctx = WF.cv.getContext("2d", { alpha: false });
+WF.ctx.fillStyle = "#000"; WF.ctx.fillRect(0, 0, WF.cv.width, WF.cv.height);
+WF.pal = (() => {
+  const stops = [[0, 0, 0, 0], [70, 0, 0, 110], [130, 0, 120, 200], [180, 30, 220, 120], [220, 250, 220, 0], [245, 255, 80, 0], [255, 255, 255, 255]];
+  const p = new Uint8ClampedArray(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    let k = 0; while (k < stops.length - 2 && i > stops[k + 1][0]) k++;
+    const [a, ...ca] = stops[k], [b, ...cb] = stops[k + 1], u = (i - a) / (b - a || 1);
+    for (let c = 0; c < 3; c++) p[i * 3 + c] = ca[c] + (cb[c] - ca[c]) * u;
+  }
+  return p;
+})();
+function onWaterfall(buf) {
+  if (!S.waterfall) return;
+  const dv = new DataView(buf);
+  if (dv.getUint8(0) !== 1) return;
+  const t = dv.getFloat64(1, true), n = dv.getUint16(9, true);
+  const v = new Uint8Array(buf, 15, n);
+  const cv = WF.cv, ctx = WF.ctx;
+  if (cv.width !== n) { cv.width = n; ctx.fillStyle = "#000"; ctx.fillRect(0, 0, n, cv.height); }
+  ctx.drawImage(cv, 0, 0, n, cv.height - 1, 0, 1, n, cv.height - 1);
+  const img = ctx.createImageData(n, 1);
+  const slot = Math.floor(t / 15) * 15;
+  const boundary = slot !== WF.lastSlot; WF.lastSlot = slot;
+  for (let i = 0; i < n; i++) {
+    const j = v[i] * 3, o = i * 4;
+    img.data[o] = WF.pal[j]; img.data[o + 1] = WF.pal[j + 1]; img.data[o + 2] = WF.pal[j + 2]; img.data[o + 3] = 255;
+    if (boundary && i % 4 < 2) { img.data[o] = img.data[o + 1] = img.data[o + 2] = 110; }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function renderMarks() {
+  const st = S.status; if (!st) return;
+  const marks = [];
+  const tx = (st.qso && st.qso.tx_freq) || st.cq_freq || st.tx_freq;
+  if (tx) marks.push({ f: tx, cls: "tx", label: `TX ${tx}` });
+  if (st.qso && st.qso.their_freq) marks.push({ f: st.qso.their_freq, cls: "rx", label: st.qso.call });
+  $("#wf-marks").innerHTML = marks.map((m) => `<div class="m ${m.cls}" style="left:${(m.f / 3000) * 100}%"><span>${esc(m.label)}</span></div>`).join("");
+}
+WF.cv.addEventListener("click", (e) => {
+  const r = WF.cv.getBoundingClientRect();
+  const f = Math.round(((e.clientX - r.left) / r.width) * 3000 / 5) * 5;
+  if (f < 200 || f > 2900) return toast("TX frequency must be between 200 and 2900 Hz", true);
+  $("#wf-f").textContent = f;
+  const d = $("#wf-dlg");
+  d.returnValue = "";
+  d.onclose = () => {
+    if (d.returnValue === "set") control({ action: "tx_freq", freq: f });
+    if (d.returnValue === "auto") control({ action: "tx_freq", freq: 0 });
+  };
+  d.showModal();
+});
+function applyWaterfallPref() {
+  $("#wf-wrap").classList.toggle("off", !S.waterfall);
+  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "waterfall", on: S.waterfall }));
+}
+
+/* ---------- band activity ---------- */
+function passes(d) {
+  switch (S.filter) {
+    case "cq": return d.kind === "cq";
+    case "me": return d.to_me;
+    case "new": return d.from && !d.worked && (d.new_entity_band || d.kind === "cq");
+    default: return true;
+  }
+}
+function renderSlots() {
+  const blocks = [];
+  const txSlots = Object.values(S.txs);
+  const all = [...S.slots.map((s) => ({ ...s, kind: "rx" })), ...txSlots.map((t) => ({ slot: t.slot, band: t.band, kind: "tx", tx: t }))]
+    .sort((a, b) => b.slot - a.slot).slice(0, 14);
+  for (const s of all) {
+    const p = parity(s.slot) ? "odd" : "even";
+    if (s.kind === "tx") {
+      blocks.push(`<div class="slot"><div class="slot-head"><span><span class="par ${p}">${p}</span> · ${hms(s.slot)} · TX</span><span>${esc(s.band)}</span></div>
+        <div class="dec tx"><span class="snr">TX</span><span class="freq mono">${s.tx.freq}</span><span class="txt">${esc(s.tx.text)}</span><span class="meta">${s.tx.ok ? "sent" : "not sent"}</span></div></div>`);
+      continue;
+    }
+    const rows = s.decodes.filter(passes);
+    if (!rows.length && S.filter !== "all") continue;
+    blocks.push(`<div class="slot"><div class="slot-head"><span><span class="par ${p}">${p}</span> · ${hms(s.slot)} · ${s.decodes.length} decode${s.decodes.length === 1 ? "" : "s"}</span><span>${esc(s.band)}</span></div>
+      ${rows.map((d) => decodeRow(d, s.slot)).join("")}</div>`);
+  }
+  $("#slots").innerHTML = blocks.join("");
+  $("#slots-empty").hidden = blocks.length > 0;
+}
+function decodeRow(d, slot) {
+  const cls = ["dec"];
+  if (d.to_me) cls.push("me"); else if (d.kind === "cq") cls.push("cq");
+  if (d.worked && !d.to_me) cls.push("worked");
+  let badges = "";
+  if (d.from && !d.worked && (d.kind === "cq" || d.to_me)) {
+    if (d.new_entity) badges += '<span class="badge dxcc">NEW DXCC</span>';
+    else if (d.new_entity_band) badges += '<span class="badge band">NEW BAND</span>';
+  }
+  if (d.worked && (d.kind === "cq" || d.to_me)) badges += '<span class="badge wkd">WKD</span>';
+  const meta = [d.country, km(d.dist_km)].filter(Boolean).join(" · ");
+  return `<div class="${cls.join(" ")}" data-slot="${slot}" data-freq="${d.freq}" data-text="${esc(d.text)}">
+    <span class="snr mono ${snrClass(d.snr)}">${fmtSnr(d.snr)}</span><span class="freq mono">${d.freq}</span>
+    <span class="txt">${esc(d.text)}${d.ap ? ` <span class="dim small">${esc(d.ap)}</span>` : ""}${badges}</span><span class="meta">${esc(meta)}</span></div>`;
+}
+$("#slots").addEventListener("click", (e) => {
+  const row = e.target.closest(".dec[data-slot]");
+  if (!row) return;
+  const slot = +row.dataset.slot, freq = +row.dataset.freq, text = row.dataset.text;
+  const s = S.slots.find((x) => x.slot === slot);
+  const d = s && s.decodes.find((x) => x.text === text && x.freq === freq);
+  if (d) openDecode(d, slot);
+});
+function openDecode(d, slot) {
+  const st = S.status;
+  $("#dd-call").textContent = d.from || "—";
+  $("#dd-msg").textContent = d.text;
+  const info = [
+    ["Country", d.country ? `${d.country} (${d.cont})` : "unknown"],
+    ["Grid", d.known_grid || "—"], ["Distance", km(d.dist_km) || "—"],
+    ["Signal", `${fmtSnr(d.snr)} dB · DT ${d.dt.toFixed(1)} s · ${d.freq} Hz`],
+    ["Slot", `${hms(slot)}Z (${parity(slot) ? "odd" : "even"}), ${d.band}`],
+    ["Status", d.worked ? `worked on ${d.band}` : d.new_entity ? "new DXCC" : d.new_entity_band ? `new DXCC on ${d.band}` : "not worked on this band"],
+  ];
+  $("#dd-info").innerHTML = info.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  const btn = $("#dd-callbtn");
+  const can = d.from && st && st.tx_allowed && st.radio.connected;
+  btn.disabled = !can;
+  btn.textContent = d.from ? `Call ${d.from}` : "Call";
+  $("#dd-why").textContent = !d.from ? "This message has no callsign to answer."
+    : !st.tx_allowed ? `TX is not allowed on ${st.band}.`
+    : !st.radio.connected ? "The radio is not connected."
+    : "Calling arms TX and the station finishes the QSO automatically. HALT stops it.";
+  const q = $("#dd-qrz");
+  q.hidden = !d.from;
+  if (d.from) q.href = `https://www.qrz.com/db/${encodeURIComponent(d.from)}`;
+  const dlg = $("#decode-dlg");
+  dlg.returnValue = "";
+  dlg.onclose = () => { if (dlg.returnValue === "call") control({ action: "call", slot, text: d.text, freq: d.freq }); };
+  dlg.showModal();
+}
+$$(".chips[role=radiogroup] button").forEach((b) => b.addEventListener("click", () => {
+  S.filter = b.dataset.filter; store("ft8d.filter", S.filter);
+  $$(".chips[role=radiogroup] button").forEach((x) => x.classList.toggle("active", x === b));
+  renderSlots();
+}));
+$$(".chips[role=radiogroup] button").forEach((x) => x.classList.toggle("active", x.dataset.filter === S.filter));
+
+/* ---------- controls ---------- */
+$$(".seg button").forEach((b) => b.addEventListener("click", () => control({ action: "mode", mode: b.dataset.mode })));
+$("#arm").addEventListener("change", async (e) => {
+  const want = e.target.checked;
+  e.target.checked = !want;
+  await control({ action: "arm", on: want });
+});
+$("#halt").addEventListener("click", () => control({ action: "halt" }));
+$("#qso-skip").addEventListener("click", () => control({ action: "skip" }));
+$("#band-btn").addEventListener("click", () => {
+  const st = S.status; if (!st) return;
+  $("#band-list").innerHTML = st.bands.map((b) => `<button value="${b}" class="${b === st.band ? "active" : ""} ${st.tx_bands.includes(b) ? "" : "notx"}">${b}</button>`).join("");
+  $("#tx-bands").textContent = st.tx_bands.join(", ");
+  const d = $("#band-dlg");
+  d.returnValue = "";
+  d.onclose = () => { if (d.returnValue && d.returnValue !== "cancel" && d.returnValue !== st.band) control({ action: "band", band: d.returnValue }); };
+  d.showModal();
+});
+
+/* ---------- tabs ---------- */
+$$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+function showTab(t) {
+  S.tab = t;
+  $$(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === t));
+  $$(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${t}`));
+  if (t === "log") loadLog();
+  if (t === "map") loadMap();
+  if (t === "stats") loadStats();
+}
+
+/* ---------- log ---------- */
+let logT;
+$("#log-q").addEventListener("input", (e) => { S.logQ = e.target.value; clearTimeout(logT); logT = setTimeout(loadLog, 250); });
+async function loadLog() {
+  $("#adif").href = `/api/log.adi${S.token ? "?token=" + encodeURIComponent(S.token) : ""}`;
+  let j;
+  try { j = await api(`/api/qsos?limit=300&q=${encodeURIComponent(S.logQ)}`); } catch (e) { return; }
+  loadImports();
+  const el = $("#log-list");
+  if (!j.items.length) { el.innerHTML = `<p class="empty">${S.logQ ? "No match." : "No QSOs yet."}</p>`; return; }
+  el.innerHTML = j.items.map((q) => {
+    const imp = (q.source || "").startsWith("import:");
+    const how = imp ? "imported" : q.auto ? "auto" : "manual";
+    return `<div class="qrow">
+      <div><span class="c">${esc(q.call)}</span> <span class="dim mono">${esc(q.grid || "")}</span>${imp ? ' <span class="badge wkd">IMPORTED</span>' : ""}</div>
+      <div class="r">${esc(q.band || "?")}${q.mode && q.mode !== "FT8" ? " " + esc(q.mode) : ""} · ${esc(q.rst_sent || "")}/${esc(q.rst_rcvd || "")}</div>
+      <div class="d">${ymd(q.start)} ${hm(q.start)}Z · ${esc([q.country, km(q.dist_km), how].filter(Boolean).join(" · "))}</div>
+      <div class="x"><button class="ghost" data-del="${q.id}" title="Delete from log">✕</button></div></div>`;
+  }).join("");
+}
+async function loadImports() {
+  let list;
+  try { list = await api("/api/import"); } catch (e) { return; }
+  const el = $("#import-info");
+  const n = list.reduce((a, x) => a + x.qsos, 0);
+  el.hidden = !n;
+  if (n) el.innerHTML = `${n} imported QSO${n === 1 ? "" : "s"} from ${list.length} file${list.length === 1 ? "" : "s"} count as worked before (not exported). <a href="#" id="import-del">Remove imported</a>`;
+}
+$("#import-info").addEventListener("click", async (e) => {
+  if (e.target.id !== "import-del") return;
+  e.preventDefault();
+  if (!confirm("Remove all imported QSOs? QSOs made by this station stay.")) return;
+  try { const j = await api("/api/import", { method: "DELETE" }); toast(`Removed ${j.removed} imported QSOs`); loadLog(); } catch (err) { toast(err.message, true); }
+});
+$("#adif-file").addEventListener("change", async (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  if (!files.length) return;
+  const fd = new FormData();
+  files.forEach((f) => fd.append("file", f, f.name));
+  toast(`Importing ${files.length} file${files.length === 1 ? "" : "s"}…`);
+  try {
+    const r = await fetch("/api/import/adif", { method: "POST", body: fd, headers: S.token ? { Authorization: `Bearer ${S.token}` } : {} });
+    if (r.status === 401) return askToken();
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    toast(j.files.map((f) => `${f.file}: ${f.imported} added, ${f.duplicates} already known${f.skipped ? `, ${f.skipped} unusable` : ""}`).join(" · "));
+    loadLog();
+  } catch (err) { toast(err.message, true); }
+});
+$("#log-list").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-del]"); if (!b) return;
+  if (!confirm("Delete this QSO from the log?")) return;
+  try { await api(`/api/qsos/${b.dataset.del}`, { method: "DELETE" }); loadLog(); } catch (err) { toast(err.message, true); }
+});
+
+/* ---------- map ---------- */
+function loadScript(src) {
+  return new Promise((ok, fail) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = fail; document.head.appendChild(s); });
+}
+function loadCss(href) { const l = document.createElement("link"); l.rel = "stylesheet"; l.href = href; document.head.appendChild(l); }
+function gridToLatLon(g) {
+  if (!g || !/^[A-R]{2}\d{2}([A-X]{2})?$/i.test(g)) return null;
+  g = g.toUpperCase();
+  let lon = (g.charCodeAt(0) - 65) * 20 - 180 + +g[2] * 2;
+  let lat = (g.charCodeAt(1) - 65) * 10 - 90 + +g[3];
+  if (g.length >= 6) { lon += (g.charCodeAt(4) - 65) / 12 + 1 / 24; lat += (g.charCodeAt(5) - 65) / 24 + 1 / 48; } else { lon += 1; lat += 0.5; }
+  return [lat, lon];
+}
+function nightPolygon(date) {
+  const rad = Math.PI / 180, d = date / 86400000 + 2440587.5 - 2451545.0;
+  const g = (357.529 + 0.98560028 * d) % 360, q = (280.459 + 0.98564736 * d) % 360;
+  const L = q + 1.915 * Math.sin(g * rad) + 0.02 * Math.sin(2 * g * rad), e = 23.439 - 0.00000036 * d;
+  const ra = Math.atan2(Math.cos(e * rad) * Math.sin(L * rad), Math.cos(L * rad)) / rad;
+  const dec = Math.asin(Math.sin(e * rad) * Math.sin(L * rad)) / rad;
+  const gmst = (18.697374558 + 24.06570982441908 * d) % 24;
+  const sunLon = ((ra - gmst * 15 + 540) % 360) - 180;
+  const pts = [];
+  for (let lon = -180; lon <= 180; lon += 2) pts.push([Math.atan(-Math.cos((lon - sunLon) * rad) / Math.tan(dec * rad)) / rad, lon]);
+  const pole = dec > 0 ? -90 : 90;
+  pts.push([pole, 180], [pole, -180]);
+  return pts;
+}
+$$("#map-range button").forEach((b) => b.addEventListener("click", () => {
+  S.mapMin = +b.dataset.min;
+  $$("#map-range button").forEach((x) => x.classList.toggle("active", x === b));
+  loadMap();
+}));
+async function loadMap() {
+  if (!window.L) {
+    loadCss("https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css");
+    try { await loadScript("https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"); }
+    catch (e) { $("#map").innerHTML = '<p class="empty">The map library could not be loaded (no internet on this device?).</p>'; return; }
+  }
+  let j;
+  try { j = await api(`/api/heard?minutes=${S.mapMin}`); } catch (e) { return; }
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const me = gridToLatLon(j.me.grid) || [50, 15];
+  if (!S.map) {
+    S.map = L.map("map", { worldCopyJump: true, minZoom: 1 }).setView(me, 3);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      maxZoom: 10, className: "osm-tiles",
+    }).addTo(S.map);
+    S.mapLayers = L.layerGroup().addTo(S.map);
+  }
+  setTimeout(() => S.map.invalidateSize(), 50);
+  const lg = S.mapLayers; lg.clearLayers();
+  L.polygon(nightPolygon(Date.now()), { stroke: false, fillColor: "#000", fillOpacity: dark ? 0.35 : 0.18, interactive: false }).addTo(lg);
+  const tip = (lines) => lines.filter(Boolean).map(esc).join("<br>");
+  for (const h of j.heard) {
+    const ll = gridToLatLon(h.grid); if (!ll) continue;
+    L.circleMarker(ll, { radius: 4 + Math.max(0, (h.snr + 24) / 6), color: "#58a6ff", weight: 1, fillOpacity: 0.55 })
+      .bindPopup(tip([`${h.call} ${h.grid}`, `${h.country || ""} ${km(h.dist_km)}`, `best ${fmtSnr(h.snr)} dB · ${h.n}× · ${h.band}`, `last ${hm(h.last)}Z`])).addTo(lg);
+  }
+  for (const h of j.heard_by || []) {
+    const ll = gridToLatLon(h.grid); if (!ll) continue;
+    L.circleMarker(ll, { radius: 5, color: "#f778ba", weight: 2, fillOpacity: 0.25 })
+      .bindPopup(tip([`${h.call} heard me`, `${h.grid} ${km(h.dist_km)}`, h.snr != null ? `${fmtSnr(h.snr)} dB` : "", `${(h.freq / 1e6).toFixed(4)} MHz ${h.mode || ""}`, `${hm(h.time)}Z`])).addTo(lg);
+  }
+  for (const q of j.qsos) {
+    const ll = gridToLatLon(q.grid); if (!ll) continue;
+    L.polyline([me, ll], { color: "#e3b341", weight: 1, opacity: 0.45, interactive: false }).addTo(lg);
+    L.circleMarker(ll, { radius: 6, color: "#e3b341", weight: 2, fillColor: "#e3b341", fillOpacity: 0.8 })
+      .bindPopup(tip([`QSO ${q.call} ${q.grid}`, `${q.country || ""} ${km(q.dist_km)}`, `${q.band} ${q.rst_sent}/${q.rst_rcvd}`, `${ymd(q.end)} ${hm(q.end)}Z`])).addTo(lg);
+  }
+  L.circleMarker(me, { radius: 7, color: "#fff", weight: 2, fillColor: "#f85149", fillOpacity: 1 }).bindPopup(esc(`${j.me.call} ${j.me.grid}`)).addTo(lg);
+}
+
+/* ---------- stats ---------- */
+async function loadStats() {
+  let j;
+  try { j = await api("/api/stats?hours=24"); } catch (e) { return; }
+  const t = j.qso_totals || {};
+  const stations = new Set(); let decodes = 0;
+  const perHour = {};
+  for (const h of j.hourly) { decodes += h.decodes; perHour[h.hour] = (perHour[h.hour] || 0) + h.decodes; }
+  const heardStations = j.countries.reduce((a, c) => a + c.stations, 0);
+  const best = j.best_heard[0];
+  const tiles = [
+    [t.qsos || 0, "QSOs in log"], [t.entities || 0, "DXCC worked"], [t.grids || 0, "grids worked"],
+    [t.best_km ? km(t.best_km) : "—", "best DX worked"], [decodes.toLocaleString(), "decodes, 24 h"],
+    [heardStations, "stations heard, 24 h"], [j.countries.length, "countries heard, 24 h"],
+    [best ? km(best.dist_km) : "—", best ? `best heard: ${best.from_call}` : "best heard"],
+  ];
+  const h0 = Math.floor(now() / 3600) * 3600 - 23 * 3600;
+  const hours = Array.from({ length: 24 }, (_, i) => h0 + i * 3600);
+  const max = Math.max(1, ...hours.map((h) => perHour[h] || 0));
+  $("#stats").innerHTML = `
+    <div class="tiles">${tiles.map(([v, k]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${esc(k)}</div></div>`).join("")}</div>
+    <h3>Decodes per hour (UTC)</h3>
+    <div class="bars">${hours.map((h) => `<div style="height:${((perHour[h] || 0) / max) * 100}%" title="${hm(h)}Z: ${perHour[h] || 0}"></div>`).join("")}</div>
+    <div class="bars-x"><span>${hm(hours[0])}</span><span>${hm(hours[12])}</span><span>${hm(hours[23])}</span></div>
+    <h3>Countries heard, last 24 h</h3>
+    <table class="plain"><tr><th>Country</th><th>Cont</th><th class="n">Stations</th><th class="n">Farthest</th></tr>
+    ${j.countries.slice(0, 20).map((c) => `<tr><td>${esc(c.country)}</td><td>${esc(c.cont)}</td><td class="n">${c.stations}</td><td class="n">${km(c.dist_km)}</td></tr>`).join("")}</table>
+    <h3>QSOs by band</h3>
+    <table class="plain"><tr><th>Band</th><th class="n">QSOs</th><th class="n">DXCC</th></tr>
+    ${j.qso_bands.map((b) => `<tr><td>${esc(b.band)}</td><td class="n">${b.qsos}</td><td class="n">${b.entities}</td></tr>`).join("") || '<tr><td colspan="3" class="dim">none yet</td></tr>'}</table>`;
+}
+
+/* ---------- activity ---------- */
+function renderEvents() {
+  $("#events").innerHTML = S.events.slice(0, 200).map((e) =>
+    `<li><time>${hms(e.ts)}</time><span class="${esc(e.level)}">${esc(e.text)}</span></li>`).join("");
+}
+
+/* ---------- settings ---------- */
+function fillSettings(st) {
+  const f = $("#settings");
+  f.hunt_filter.value = st.hunt_filter;
+  f.hunt_min_snr.value = st.hunt_min_snr;
+  f.cq_modifier.value = st.cq_modifier || "";
+  f.max_tries.value = st.max_tries || 5;
+  f.txf_mode.value = st.tx_freq ? "fixed" : "auto";
+  f.tx_freq.value = st.tx_freq || 1500;
+  f.hop_minutes.value = st.hop_minutes;
+  f.waterfall.checked = S.waterfall;
+  $("#hop-bands").innerHTML = st.bands.map((b) => `<label><input type="checkbox" name="hop" value="${b}" ${st.hop.includes(b) ? "checked" : ""}> ${b}</label>`).join("");
+}
+$("#settings").addEventListener("input", () => ($("#settings").dataset.dirty = "1"));
+$("#settings").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  S.waterfall = f.waterfall.checked; store("ft8d.waterfall", S.waterfall ? "1" : "0"); applyWaterfallPref();
+  const values = {
+    hunt_filter: f.hunt_filter.value, hunt_min_snr: +f.hunt_min_snr.value, cq_modifier: f.cq_modifier.value.trim(),
+    max_tries: +f.max_tries.value, hop: $$("input[name=hop]:checked", f).map((x) => x.value), hop_minutes: +f.hop_minutes.value,
+  };
+  const ok = (await control({ action: "settings", values })) &&
+    (await control({ action: "tx_freq", freq: f.txf_mode.value === "fixed" ? +f.tx_freq.value : 0 }));
+  if (ok) { delete f.dataset.dirty; toast("Saved"); }
+});
+$("#logout").addEventListener("click", () => { store("ft8d.token", null); S.token = ""; askToken(); });
+function renderSysinfo(st) {
+  const ok = (b) => (b ? '<span class="ok">ok</span>' : '<span class="bad">no</span>');
+  const up = Math.floor(st.uptime / 3600) + " h " + Math.floor((st.uptime % 3600) / 60) + " min";
+  const rows = [
+    ["Radio", `${ok(st.radio.connected)} ${esc(st.radio.model || st.radio.backend)}${st.radio.firmware ? " fw " + esc(st.radio.firmware) : ""}${st.radio.keyed ? ' <span class="bad">KEYED</span>' : ""} ${esc(st.radio.error || "")}`],
+    ["Audio", `${ok(st.audio.ok)} ${esc(st.audio.device || "")} ${esc(st.audio.error || "")}`],
+    ["Decoder", st.decoder.ms != null ? `${st.decoder.ms} ms per slot, input ${st.decoder.level_db != null ? st.decoder.level_db.toFixed(1) + " dBFS" : "—"}` : "—"],
+    ["Last decode", st.decoder.last ? `${hms(st.decoder.last.slot)}Z, ${st.decoder.last.count} messages` : "—"],
+    ["Clock", `${ok(st.ntp !== false)} NTP${st.clock_dt != null ? `, median DT ${st.clock_dt.toFixed(2)} s` : ""}`],
+    ["TX bands", esc(st.tx_bands.join(", "))],
+    ["PSK Reporter upload", st.psk_upload ? "on" : "off"],
+    ["Uptime", up], ["Version", esc(st.version)],
+  ];
+  $("#sysinfo").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("");
+}
+
+/* ---------- boot ---------- */
+applyWaterfallPref();
+connect();
+if (S.startTab) showTab(S.startTab);
