@@ -150,6 +150,8 @@ input[type="number"] { width: 6.5em; }
 .mtr .step { padding: 0; width: 28px; height: 26px; line-height: 1; font-size: 16px; }
 .mtr .val { min-width: 3em; text-align: center; }
 #pwr-box.on .val { color: var(--tx); font-weight: 700; }
+#wx-txt .shut { color: var(--muted); text-decoration: line-through; }
+#wx-txt .storm { color: var(--tx); font-weight: 700; }
 
 /* tabs */
 .tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line);

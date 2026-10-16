@@ -105,13 +105,26 @@ that the plain URL works. On Android, "Add to Home screen" gives you an app icon
 Tick the bands under **Settings → Band hopping** (or `bands.hop` in `config.toml`):
 
 * **Take turns** (`hop_mode = "rotate"`): switch to the next band every `hop_minutes`.
-* **Stay on the best one** (`hop_mode = "best"`): every `hop_minutes` ft8d listens to
-  each other band for `check_slots` decoded slots (8, about 2 minutes), counts the
-  stations heard there that are not worked on that band yet, compares that with the
-  last 8 slots on the current band, and moves only for a clear win (20 % and 2
-  stations more). Rules like "20 m by day, 40 m at night" or "lower bands during a
-  geomagnetic storm" then follow from what is actually heard, and the count drops on
-  a band as you work its stations, so the station drifts to where the new ones are.
+* **Stay on the best one** (`hop_mode = "best"`) combines the space weather with what
+  is actually heard:
+  1. **Which bands are open**: every 10 minutes ft8d reads MUF(3000) from the nearest
+     ionosonde with fresh data ([prop.kc2g.com](https://prop.kc2g.com), fed by the GIRO
+     network). A band above that frequency
+     counts as closed (it opens again 0.5 MHz above it, so a wobbling MUF does not
+     flap). When the band you are on closes and only one other is open, ft8d moves
+     there straight away; when one opens, it checks it at once. 6 m and up are left
+     alone, their openings are sporadic E, which the MUF does not see.
+  2. **Which open band is busiest**: every `hop_minutes` it listens to each other open
+     band for `check_slots` decoded slots (8, about 2 minutes), counts the stations
+     there not worked on that band yet, compares that with the last 8 slots on the
+     current band, and moves only for a clear win (20 % and 2 stations more).
+  3. **Storms**: at Kp ≥ `spacewx.storm_kp` (5) bands from 20 m up count 30 % less.
+
+  The Kp index and solar flux come from [NOAA SWPC](https://www.swpc.noaa.gov). If
+  there is no ionosonde data (no internet, or none within `spacewx.max_km`), every band
+  counts as open and the station counts alone decide. The meter row shows
+  `Prop MUF 12.9 · Kp 3.3 · SFI 127`, closed hop bands struck through; tap for the source
+  and times. `spacewx.enabled = false` turns the lookups off.
 
 Either way a hop waits for the QSO in progress, and picking a band by hand pauses
 hopping for an hour.

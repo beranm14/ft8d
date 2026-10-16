@@ -432,6 +432,41 @@ class BestBandTests(unittest.TestCase):
         self.assertEqual(choose_band({"20m": 5, "40m": 5}, "40m"), "40m")
         self.assertEqual(choose_band({"20m": 4, "40m": 9}, "30m"), "40m")
 
+    def test_storm_weights_favour_the_lower_band(self):
+        from ft8d.engine import choose_band
+        self.assertEqual(choose_band({"20m": 30, "40m": 22}, "40m"), "20m")
+        self.assertEqual(choose_band({"20m": 30, "40m": 22}, "40m", {"20m": 0.7}), "40m")
+
+    def engine(self, d, **bands):
+        from ft8d.engine import Engine
+        cfg = config.load()
+        cfg["station"].update(callsign="PA9XYZ", grid="JO22DB")
+        cfg["server"]["data_dir"] = d
+        cfg["radio"]["backend"] = cfg["audio"]["backend"] = "sim"
+        cfg["bands"].update(hop=["20m", "40m"], hop_mode="best", check_slots=2, **bands)
+        e = Engine(cfg)
+        e.radio.open()
+        return e
+
+    def test_closed_home_band_moves_straight_to_the_open_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            async def run():
+                e = self.engine(d)
+                e.next_check = time.time() + 999
+                iono = {"name": "Dourbes, Belgium", "code": "DB049", "km": 180,
+                        "time": time.time(), "muf": 12.9, "fof2": 3.9}
+                e.apply_wx({"ts": time.time(), "kp": 2.0, "sfi": 127, "iono": iono})
+                self.assertIn("20m", e.wx_closed)
+                self.assertNotIn("40m", e.wx_closed)
+                self.assertEqual(e.next_check, 0)
+                await asyncio.wait_for(e._best_band(), 5)
+                self.assertEqual(e.band, "40m")
+                self.assertEqual(e.band_check["closed"], ["20m"])
+                self.assertIn("20m closed (MUF 12.9 MHz at Dourbes) -> 40m", e.events[-1]["text"])
+                st = e.status()["spacewx"]
+                self.assertEqual((st["closed"][0], st["storm"]), ("20m", False))
+            asyncio.run(run())
+
     def check(self, home_calls, other_calls):
         from ft8d.engine import Engine
         with tempfile.TemporaryDirectory() as d:
@@ -464,6 +499,36 @@ class BestBandTests(unittest.TestCase):
     def test_returns_home_when_not_clearly_better(self):
         band, scores = self.check([{"A", "B"}, {"C"}], [{"D", "E"}, {"F", "D"}])
         self.assertEqual((band, scores), ("20m", {"20m": 3, "40m": 3}))
+
+
+class SpaceWeatherTests(unittest.TestCase):
+    def test_parse(self):
+        from ft8d.spacewx import nearest_ionosonde, parse_kp, parse_sfi
+        kp = [{"time_tag": "2026-10-16T12:00:00", "Kp": 1.67}, {"time_tag": "2026-10-16T15:00:00", "Kp": 3.33}]
+        self.assertEqual(parse_kp(kp)[1], 3.33)
+        self.assertEqual(parse_kp([["time_tag", "Kp"], ["2026-10-16 15:00:00.000", "5.33"]])[1], 5.33)
+        sfi = [{"time_tag": "2026-10-15T22:00:00", "frequency": 2800, "flux": 127.0},
+               {"time_tag": "2026-10-14T22:00:00", "frequency": 2800, "flux": 140.0}]
+        self.assertEqual(parse_sfi(sfi)[1], 127.0)
+        now = 1792178500
+        def st(code, lat, lon, t, muf):
+            return {"time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)), "mufd": muf,
+                    "fof2": 4.0, "station": {"code": code, "name": code, "latitude": str(lat), "longitude": str(lon)}}
+        data = [st("NEAR_OLD", 50.0, 14.6, now - 7200, 13.0), st("FAR", 30.4, 262.3, now, 28.8),
+                st("MID", 47.6, 16.7, now - 600, 14.5), st("NONE", 50.0, 14.6, now, None)]
+        me = (50.06, 14.21)
+        self.assertEqual(nearest_ionosonde(data, me, now=now)["code"], "MID")
+        self.assertIsNone(nearest_ionosonde(data, me, max_km=100, now=now))
+        self.assertEqual(nearest_ionosonde(data, me, code="FAR", now=now)["code"], "FAR")
+
+    def test_muf_closes_bands_with_reopen_margin(self):
+        from ft8d.engine import muf_closed
+        c = muf_closed(13.9, set())
+        self.assertTrue({"20m", "17m", "10m"} <= c)
+        self.assertFalse({"30m", "40m", "6m", "2m"} & c)
+        self.assertIn("20m", muf_closed(14.3, c))
+        self.assertNotIn("20m", muf_closed(14.6, c))
+        self.assertEqual(muf_closed(None, c), set())
 
 
 class FreqPickerTests(unittest.TestCase):

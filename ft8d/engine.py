@@ -29,12 +29,32 @@ log = logging.getLogger("ft8d")
 MAX_LATE_S = 1.5
 
 
-def choose_band(scores, home, margin=1.2, extra=2):
+MUF_REOPEN_MHZ = 0.5
+STORM_WEIGHT = 0.7
+
+
+def choose_band(scores, home, weights=None, margin=1.2, extra=2):
     """The band with the most stations not worked yet; leave `home` only for a clear win."""
-    best = max(scores, key=lambda b: (scores[b], b == home))
-    if best != home and home in scores and scores[best] < scores[home] * margin + extra:
+    w = {b: scores[b] * (weights or {}).get(b, 1.0) for b in scores}
+    best = max(w, key=lambda b: (w[b], b == home))
+    if best != home and home in w and w[best] < w[home] * margin + extra:
         return home
     return best
+
+
+def muf_closed(muf, closed):
+    """HF bands above the ionosonde's MUF(3000), with a 0.5 MHz margin before reopening.
+    6 m and up are left alone: their openings are sporadic E, which MUF(3000) does not see."""
+    if muf is None:
+        return set()
+    out = set()
+    for band, hz in FT8_DIAL.items():
+        f = hz / 1e6
+        if f > 30:
+            continue
+        if muf < f or (band in closed and muf < f + MUF_REOPEN_MHZ):
+            out.add(band)
+    return out
 
 
 async def sleep_until(t):
@@ -113,6 +133,8 @@ class Engine:
         self.seen = deque(maxlen=600)           # (slot, band, calls not worked on that band)
         self.next_check = 0
         self.band_check = None
+        self.wx = None
+        self.wx_closed = set()
         for e in reversed(self.store.events(50)):
             self.events.append(e)
 
@@ -210,6 +232,8 @@ class Engine:
             "bands": list(FT8_DIAL), "hop": self.cfg["bands"]["hop"],
             "hop_minutes": self.cfg["bands"]["hop_minutes"],
             "hop_mode": self.cfg["bands"]["hop_mode"], "band_check": self.band_check,
+            "spacewx": self.wx and {**self.wx, "closed": sorted(self.wx_closed, key=FT8_DIAL.get),
+                                    "storm": self._storm()},
             "qso_count": self.store.qso_count(),
             "sim": self.world is not None,
             "psk_upload": bool(self.psk),
@@ -765,9 +789,22 @@ class Engine:
                 return False
         return self.hop_manual_until == manual
 
+    def _storm(self):
+        kp = self.wx and self.wx.get("kp")
+        return kp is not None and kp >= float(self.cfg["spacewx"]["storm_kp"])
+
+    def _weights(self):
+        if not self._storm():
+            return {}
+        return {b: STORM_WEIGHT for b, hz in FT8_DIAL.items() if hz >= 14_000_000}
+
+    def _muf_text(self):
+        i = self.wx and self.wx.get("iono")
+        return f"MUF {i['muf']:.1f} MHz at {i['name'].split(',')[0]}" if i else "MUF unknown"
+
     async def _best_band(self):
-        """Listen to each other band for a few slots, then stay where the most stations
-        not worked yet were heard."""
+        """Every hop_minutes: leave out the bands above the ionosonde's MUF, listen to each
+        other band for a few slots, then stay where the most stations not worked yet were heard."""
         self.seq.hold = False
         b = self.cfg["bands"]
         cands = [x for x in b["hop"] if x in FT8_DIAL]
@@ -776,34 +813,89 @@ class Engine:
         if len(cands) < 2 or now < self.hop_manual_until or now < self.next_check:
             return
         home = self.band
-        if self.band_score(home, now - n * 40, n)[1] < n:
+        live = [x for x in cands if x not in self.wx_closed] or cands
+        skipped = [x for x in cands if x not in live]
+        if live == [home]:
+            self.next_check = now + int(b["hop_minutes"]) * 60
+            return
+        if home in live and self.band_score(home, now - n * 40, n)[1] < n:
             return
         manual = self.hop_manual_until
         try:
-            scores = {home: self.band_score(home, n=n)[0]} if home in cands else {}
-            for band in cands:
-                if band == home:
-                    continue
-                if not await self._idle(f"Band check on {band}"):
-                    return
-                await self.set_band(band)
-                t0 = time.time()
-                while self.band_score(band, t0, n)[1] < n and time.time() - t0 < n * 15 * 3:
-                    await asyncio.sleep(5)
-                    if self.band != band or self.hop_manual_until != manual:
+            scores = {}
+            if home not in live and len(live) == 1:
+                best = live[0]
+                why = f"{home} closed ({self._muf_text()}) -> {best}"
+            else:
+                if home in live:
+                    scores[home] = self.band_score(home, n=n)[0]
+                for band in live:
+                    if band == home:
+                        continue
+                    if not await self._idle(f"Band check on {band}"):
                         return
-                scores[band] = self.band_score(band, t0, n)[0]
-            best = choose_band(scores, home)
+                    await self.set_band(band)
+                    t0 = time.time()
+                    while self.band_score(band, t0, n)[1] < n and time.time() - t0 < n * 15 * 3:
+                        await asyncio.sleep(5)
+                        if self.band != band or self.hop_manual_until != manual:
+                            return
+                    scores[band] = self.band_score(band, t0, n)[0]
+                best = choose_band(scores, home, self._weights())
+                why = (f"Band check, stations not worked yet in {n} slots: "
+                       + ", ".join(f"{k} {v}" for k, v in scores.items()) + f" -> {best}")
+                if skipped:
+                    why += f" ({', '.join(skipped)} closed, {self._muf_text()})"
+                if self._storm():
+                    why += f" (storm, Kp {self.wx['kp']:g}: 20 m and up counted 30 % less)"
             if best != self.band:
                 if not await self._idle(f"Moving to {best}"):
                     return
                 await self.set_band(best)
-            self.band_check = {"ts": time.time(), "scores": scores, "band": best, "slots": n}
-            self.event("info", f"Band check, stations not worked yet in {n} slots: "
-                       + ", ".join(f"{k} {v}" for k, v in scores.items()) + f" -> {best}")
+            self.band_check = {"ts": time.time(), "scores": scores, "band": best, "slots": n,
+                               "closed": skipped, "storm": self._storm(),
+                               "muf": self.wx["iono"]["muf"] if self.wx and self.wx.get("iono") else None}
+            self.event("info", why)
         finally:
             self.next_check = time.time() + int(b["hop_minutes"]) * 60
             self.seq.hold = False
+
+    def apply_wx(self, wx):
+        """New space weather: work out which bands are closed and react if a hop band
+        opened or closed."""
+        self.wx = wx
+        i = wx.get("iono")
+        closed = muf_closed(i["muf"] if i else None, self.wx_closed)
+        hop = set(self.cfg["bands"]["hop"])
+        shut, opened = (closed - self.wx_closed) & hop, (self.wx_closed - closed) & hop
+        self.wx_closed = closed
+        if i is None and opened:
+            self.event("warn", "No fresh ionosonde data: band checks treat every band as open")
+        else:
+            for band in sorted(shut, key=FT8_DIAL.get):
+                self.event("info", f"{band} closed: {self._muf_text()}")
+            for band in sorted(opened, key=FT8_DIAL.get):
+                self.event("info", f"{band} open again: {self._muf_text()}")
+        if (shut or opened) and self.cfg["bands"]["hop_mode"] == "best":
+            self.next_check = 0
+        self.push_status()
+
+    async def wx_loop(self):
+        from .spacewx import fetch
+        w = self.cfg["spacewx"]
+        while True:
+            try:
+                wx = await fetch(self.my_ll, float(w["max_km"]), w["ionosonde"])
+                old = self.wx or {}
+                for k in ("kp", "kp_time", "sfi", "sfi_time"):
+                    if wx[k] is None:
+                        wx[k] = old.get(k)
+                if wx["iono"] is None and old.get("iono") and wx["ts"] - old["iono"]["time"] < 3600:
+                    wx["iono"] = old["iono"]
+                self.apply_wx(wx)
+            except Exception as e:
+                log.info("space weather lookup failed: %s", e)
+            await asyncio.sleep(600)
 
     async def heard_loop(self):
         from .pskreporter import fetch_heard
@@ -834,6 +926,8 @@ class Engine:
         tasks = [self.slot_loop(), self.radio_loop(), self.housekeeping(), self.hop_loop()]
         if self.cfg["pskreporter"].get("heard_lookup") and self.world is None:
             tasks.append(self.heard_loop())
+        if self.cfg["spacewx"].get("enabled") and self.world is None:
+            tasks.append(self.wx_loop())
         self.tasks = [asyncio.create_task(t) for t in tasks]
 
     async def stop(self):

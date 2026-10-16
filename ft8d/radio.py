@@ -355,6 +355,11 @@ class HamlibRadio(Radio):
             self.connected = False
             if self.proc:
                 self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
                 self.proc = None
 
     def _cmd(self, line):

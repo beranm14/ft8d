@@ -72,6 +72,13 @@ DEFAULTS = {
         "operator_timeout_min": 0,   # disarm TX if no client has been seen for this long (0 = off)
         "require_ntp": True,         # refuse to TX while the system clock is not NTP-synced
     },
+    "spacewx": {
+        "enabled": True,             # every 10 min: Kp and solar flux from NOAA SWPC, MUF(3000)
+                                     # of the nearest ionosonde from prop.kc2g.com
+        "ionosonde": "auto",         # or a station code from prop.kc2g.com, e.g. "DB049" (Dourbes)
+        "max_km": 1000,              # auto: ignore ionosondes farther away than this
+        "storm_kp": 5,               # band checks count 20 m and up 30 % less at this Kp or above
+    },
     "pskreporter": {
         "upload": False,             # report what we decode to pskreporter.info
         "antenna": "",

@@ -46,8 +46,9 @@ start = "20m"
 tx = ["40m", "20m"]             # TX is refused on any band not listed - list only bands your antenna takes
 hop = []                        # e.g. ["40m", "20m"]: the bands to hop between
 hop_minutes = 30
-hop_mode = "rotate"             # rotate: take turns every hop_minutes | best: every hop_minutes listen to
-                                # the others and stay on the band with the most stations not worked yet
+hop_mode = "rotate"             # rotate: take turns every hop_minutes | best: skip the bands above the
+                                # ionosonde's MUF, listen to the others every hop_minutes and stay on the
+                                # one with the most stations not worked yet (see [spacewx])
 check_slots = 8                 # best: decoded slots listened to on each band per check (~2 min)
 
 [auto]
@@ -66,6 +67,12 @@ hunt_cq_mods = ["POTA", "SOTA", "WWFF", "IOTA", "QRP"]  # CQ modifiers hunt mode
 hunt_retry_min = 15             # leave a station alone this long after giving up on it
 operator_timeout_min = 0        # disarm TX if no client has been connected for this long (0 = off)
 require_ntp = true              # refuse to TX while the clock is not NTP-synchronised
+
+[spacewx]                       # used by hop_mode = "best"
+enabled = true                  # every 10 min: Kp and solar flux (NOAA SWPC), MUF(3000) of the nearest ionosonde (prop.kc2g.com)
+ionosonde = "auto"              # or a station code from prop.kc2g.com, e.g. "DB049" (Dourbes)
+max_km = 1000                   # auto: ignore ionosondes farther away than this
+storm_kp = 5                    # at this Kp or above, band checks count 20 m and up 30 % less
 
 [pskreporter]
 upload = false                  # send what we decode to pskreporter.info (like WSJT-X does)

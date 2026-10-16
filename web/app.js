@@ -168,7 +168,7 @@ function onStatus(st) {
   else { pill.className = "pill rx"; pill.textContent = "RX"; }
   $("#halt").classList.toggle("hot", !!st.transmitting);
   $("#log-count").textContent = st.qso_count || "";
-  renderBanner(st); renderQso(st.qso); renderMarks(); renderSysinfo(st); renderRig(st); renderHopLast(st);
+  renderBanner(st); renderQso(st.qso); renderMarks(); renderSysinfo(st); renderRig(st); renderHopLast(st); renderWx(st);
   if (st.level) onLevel(st.level);
   if (!$("#settings").dataset.dirty) fillSettings(st);
 }
@@ -767,7 +767,27 @@ function renderHopLast(st) {
   el.hidden = !c || st.hop_mode !== "best";
   if (!c) return;
   const parts = Object.entries(c.scores).map(([b, n]) => `${b} ${n}`).join(", ");
-  el.textContent = `Last check ${hm(c.ts)}Z, stations not worked yet in ${c.slots} slots: ${parts}. Chose ${c.band}.`;
+  const closed = c.closed && c.closed.length ? `${c.closed.join(", ")} closed${c.muf != null ? ` (MUF ${c.muf.toFixed(1)} MHz)` : ""}` : "";
+  el.textContent = `Last check ${hm(c.ts)}Z: ` + [parts && `stations not worked yet in ${c.slots} slots: ${parts}`, closed, c.storm && "storm: 20 m and up counted 30 % less"].filter(Boolean).join("; ") + `. Chose ${c.band}.`;
+}
+function renderWx(st) {
+  const w = st.spacewx, el = $("#wx-box");
+  el.hidden = !w;
+  if (!w) return;
+  const i = w.iono;
+  const bits = [];
+  if (i) bits.push(`MUF ${i.muf.toFixed(1)}`);
+  if (w.kp != null) bits.push(`<span class="${w.storm ? "storm" : ""}">Kp ${(+w.kp).toFixed(1)}</span>`);
+  if (w.sfi != null) bits.push(`SFI ${Math.round(w.sfi)}`);
+  const hop = st.hop || [];
+  const shut = (w.closed || []).filter((b) => hop.includes(b));
+  if (shut.length) bits.push(shut.map((b) => `<span class="shut">${esc(b)}</span>`).join(" "));
+  $("#wx-txt").innerHTML = bits.join(" · ") || "—";
+  el.title = [
+    i ? `${i.name} ionosonde (${i.code}), ${i.km} km away, at ${hm(i.time)}Z: MUF(3000) ${i.muf.toFixed(2)} MHz${i.fof2 != null ? `, foF2 ${i.fof2} MHz` : ""}. Bands above it count as closed for band checks.` : "No ionosonde within range has fresh data, so every band counts as open.",
+    w.kp != null ? `Kp ${(+w.kp).toFixed(2)} (NOAA, ${hm(w.kp_time)}Z)${w.storm ? ": geomagnetic storm, 20 m and up count 30 % less in band checks" : ""}.` : "",
+    w.sfi != null ? `Solar flux ${Math.round(w.sfi)} (10.7 cm, ${ymd(w.sfi_time)}).` : "",
+  ].filter(Boolean).join("\n");
 }
 $("#logout").addEventListener("click", () => { store("ft8d.token", null); S.token = ""; askToken(); });
 function renderSysinfo(st) {
