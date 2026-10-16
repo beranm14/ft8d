@@ -422,6 +422,50 @@ class LevelAndGainTests(unittest.TestCase):
             asyncio.run(run())
 
 
+class BestBandTests(unittest.TestCase):
+    def test_choose_band(self):
+        from ft8d.engine import choose_band
+        self.assertEqual(choose_band({"20m": 40, "40m": 12}, "20m"), "20m")
+        self.assertEqual(choose_band({"20m": 10, "40m": 13}, "20m"), "20m")
+        self.assertEqual(choose_band({"20m": 10, "40m": 14}, "20m"), "40m")
+        self.assertEqual(choose_band({"20m": 0, "40m": 3}, "20m"), "40m")
+        self.assertEqual(choose_band({"20m": 5, "40m": 5}, "40m"), "40m")
+        self.assertEqual(choose_band({"20m": 4, "40m": 9}, "30m"), "40m")
+
+    def check(self, home_calls, other_calls):
+        from ft8d.engine import Engine
+        with tempfile.TemporaryDirectory() as d:
+            cfg = config.load()
+            cfg["station"].update(callsign="PA9XYZ", grid="JO22DB")
+            cfg["server"]["data_dir"] = d
+            cfg["radio"]["backend"] = cfg["audio"]["backend"] = "sim"
+            cfg["bands"].update(hop=["20m", "40m"], hop_mode="best", check_slots=2)
+
+            async def run():
+                e = Engine(cfg)
+                e.radio.open()
+                now = time.time()
+                e.seen.extend([(now - 30, "20m", home_calls[0]), (now - 15, "20m", home_calls[1])])
+                task = asyncio.create_task(e._best_band())
+                while e.band != "40m":
+                    await asyncio.sleep(0.05)
+                t = time.time() + 1
+                e.seen.extend([(t, "40m", other_calls[0]), (t + 15, "40m", other_calls[1])])
+                await asyncio.wait_for(task, 20)
+                self.assertGreater(e.next_check, time.time() + 25 * 60)
+                self.assertFalse(e.seq.hold)
+                return e.band, e.band_check["scores"]
+            return asyncio.run(run())
+
+    def test_moves_to_clearly_busier_band(self):
+        band, scores = self.check([{"A"}, {"A", "B"}], [{"C", "D", "E"}, {"F", "G"}])
+        self.assertEqual((band, scores), ("40m", {"20m": 2, "40m": 5}))
+
+    def test_returns_home_when_not_clearly_better(self):
+        band, scores = self.check([{"A", "B"}, {"C"}], [{"D", "E"}, {"F", "D"}])
+        self.assertEqual((band, scores), ("20m", {"20m": 3, "40m": 3}))
+
+
 class FreqPickerTests(unittest.TestCase):
     def test_avoids_signals_and_low_edge(self):
         fp = FreqPicker()

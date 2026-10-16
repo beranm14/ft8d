@@ -175,7 +175,10 @@
       <fieldset>
         <legend>Band hopping</legend>
         <div id="hop-bands" class="hop"></div>
+        <label class="row"><input type="radio" name="hop_mode" value="rotate"> Take turns on the checked bands</label>
+        <label class="row"><input type="radio" name="hop_mode" value="best"> <span>Stay on the best one: listen to each for a couple of minutes and keep the band with the most stations not worked yet</span></label>
         <label>Every <input name="hop_minutes" type="number" min="5" max="240"> minutes</label>
+        <p id="hop-last" class="small" hidden></p>
         <p class="small dim">Hopping waits for any QSO in progress, and pauses for an hour after you pick a band by hand.</p>
       </fieldset>
       <fieldset>

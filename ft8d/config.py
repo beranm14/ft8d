@@ -51,6 +51,9 @@ DEFAULTS = {
         "tx": ["40m", "20m"],        # TX is refused on any band not listed here
         "hop": [],                   # e.g. ["40m", "20m"]: rotate between these
         "hop_minutes": 30,
+        "hop_mode": "rotate",        # rotate: take turns | best: stay on the band with the most
+                                     # stations not worked yet, checking the others every hop_minutes
+        "check_slots": 8,            # best: decoded slots listened to on each band per check
     },
     "auto": {
         "mode": "monitor",           # monitor | hunt | cq

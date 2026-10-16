@@ -29,6 +29,14 @@ log = logging.getLogger("ft8d")
 MAX_LATE_S = 1.5
 
 
+def choose_band(scores, home, margin=1.2, extra=2):
+    """The band with the most stations not worked yet; leave `home` only for a clear win."""
+    best = max(scores, key=lambda b: (scores[b], b == home))
+    if best != home and home in scores and scores[best] < scores[home] * margin + extra:
+        return home
+    return best
+
+
 async def sleep_until(t):
     d = t - time.time()
     if d > 0:
@@ -102,6 +110,9 @@ class Engine:
         self.level_meter = None
         self.level = None
         self.gains = self.store.get_setting("rx_gain", {})
+        self.seen = deque(maxlen=600)           # (slot, band, calls not worked on that band)
+        self.next_check = 0
+        self.band_check = None
         for e in reversed(self.store.events(50)):
             self.events.append(e)
 
@@ -198,6 +209,7 @@ class Engine:
             "ntp": self.ntp, "clock_dt": self.clock_dt, "uptime": time.time() - self.started,
             "bands": list(FT8_DIAL), "hop": self.cfg["bands"]["hop"],
             "hop_minutes": self.cfg["bands"]["hop_minutes"],
+            "hop_mode": self.cfg["bands"]["hop_mode"], "band_check": self.band_check,
             "qso_count": self.store.qso_count(),
             "sim": self.world is not None,
             "psk_upload": bool(self.psk),
@@ -298,6 +310,7 @@ class Engine:
         rows = [self.enrich(d) for d in decs]
         self.store.add_decodes(rows)
         self.recent.append((slot, band, rows))
+        self.seen.append((slot, band, {r["from"] for r in rows if r["from"] and not r["worked"]}))
         self.last_decode = {"slot": slot, "count": len(rows)}
         if rows:
             self.clock_dt = round(float(np.median([r["dt"] for r in rows])), 2)
@@ -526,6 +539,12 @@ class Engine:
             self.cfg["bands"]["hop"] = hop
         if "hop_minutes" in v:
             self.cfg["bands"]["hop_minutes"] = max(5, int(v["hop_minutes"]))
+        if "hop_mode" in v:
+            if v["hop_mode"] not in ("rotate", "best"):
+                raise ValueError("hop mode must be rotate or best")
+            if v["hop_mode"] != self.cfg["bands"]["hop_mode"]:
+                self.next_check = 0
+            self.cfg["bands"]["hop_mode"] = v["hop_mode"]
         self.event("info", "Settings changed: " + ", ".join(f"{k}={v[k]}" for k in v))
 
     async def set_gain(self, db):
@@ -702,22 +721,88 @@ class Engine:
     async def hop_loop(self):
         while True:
             await asyncio.sleep(5)
-            hop = self.cfg["bands"]["hop"]
-            want = None
-            if hop and time.time() > self.hop_manual_until:
-                period = int(self.cfg["bands"]["hop_minutes"]) * 60
-                want = hop[int(time.time() // period) % len(hop)]
-            if not want or want == self.band:
-                self.seq.hold = False
-                continue
-            busy = (self.seq.qso and not self.seq.qso.done) or self.tx_now or self.pending
-            if busy:
-                if not self.seq.hold:
-                    self.seq.hold = True
-                    who = f" with {self.seq.qso.call}" if self.seq.qso else ""
-                    self.event("info", f"Band hop to {want} due: finishing the QSO{who} first")
-                continue
-            await self.set_band(want)
+            if self.cfg["bands"]["hop_mode"] == "best":
+                await self._best_band()
+            else:
+                await self._rotate()
+
+    def _busy(self):
+        return (self.seq.qso and not self.seq.qso.done) or self.tx_now or self.pending
+
+    async def _rotate(self):
+        hop = self.cfg["bands"]["hop"]
+        want = None
+        if hop and time.time() > self.hop_manual_until:
+            period = int(self.cfg["bands"]["hop_minutes"]) * 60
+            want = hop[int(time.time() // period) % len(hop)]
+        if not want or want == self.band:
+            self.seq.hold = False
+            return
+        if self._busy():
+            if not self.seq.hold:
+                self.seq.hold = True
+                who = f" with {self.seq.qso.call}" if self.seq.qso else ""
+                self.event("info", f"Band hop to {want} due: finishing the QSO{who} first")
+            return
+        await self.set_band(want)
+        self.seq.hold = False
+
+    def band_score(self, band, since=0, n=8):
+        """(distinct stations not worked on `band`, decoded slots) over its last n decoded slots."""
+        got = [c for s, b, c in self.seen if b == band and s >= since][-n:]
+        return len(set().union(*got)), len(got)
+
+    async def _idle(self, why):
+        """Finish any QSO first, starting nothing new. False if the operator took over."""
+        manual = self.hop_manual_until
+        while self._busy():
+            if not self.seq.hold:
+                self.seq.hold = True
+                self.event("info", f"{why}: finishing the QSO with {self.seq.qso.call} first"
+                           if self.seq.qso else f"{why}: finishing the transmission first")
+            await asyncio.sleep(2)
+            if self.hop_manual_until != manual:
+                return False
+        return self.hop_manual_until == manual
+
+    async def _best_band(self):
+        """Listen to each other band for a few slots, then stay where the most stations
+        not worked yet were heard."""
+        self.seq.hold = False
+        b = self.cfg["bands"]
+        cands = [x for x in b["hop"] if x in FT8_DIAL]
+        n = int(b["check_slots"])
+        now = time.time()
+        if len(cands) < 2 or now < self.hop_manual_until or now < self.next_check:
+            return
+        home = self.band
+        if self.band_score(home, now - n * 40, n)[1] < n:
+            return
+        manual = self.hop_manual_until
+        try:
+            scores = {home: self.band_score(home, n=n)[0]} if home in cands else {}
+            for band in cands:
+                if band == home:
+                    continue
+                if not await self._idle(f"Band check on {band}"):
+                    return
+                await self.set_band(band)
+                t0 = time.time()
+                while self.band_score(band, t0, n)[1] < n and time.time() - t0 < n * 15 * 3:
+                    await asyncio.sleep(5)
+                    if self.band != band or self.hop_manual_until != manual:
+                        return
+                scores[band] = self.band_score(band, t0, n)[0]
+            best = choose_band(scores, home)
+            if best != self.band:
+                if not await self._idle(f"Moving to {best}"):
+                    return
+                await self.set_band(best)
+            self.band_check = {"ts": time.time(), "scores": scores, "band": best, "slots": n}
+            self.event("info", f"Band check, stations not worked yet in {n} slots: "
+                       + ", ".join(f"{k} {v}" for k, v in scores.items()) + f" -> {best}")
+        finally:
+            self.next_check = time.time() + int(b["hop_minutes"]) * 60
             self.seq.hold = False
 
     async def heard_loop(self):

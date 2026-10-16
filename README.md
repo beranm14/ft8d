@@ -82,6 +82,14 @@ that the plain URL works. On Android, "Add to Home screen" gives you an app icon
 * **Waterfall**: live, 0–3000 Hz. The red line is the TX frequency and the dashed
   green line is the station you are working. Tap anywhere to pin the TX frequency
   there, or go back to automatic.
+* **In / Gain / Out** under the waterfall: the receiver input over the last second
+  (RMS in dBFS, the tick is the peak, red when it reaches full scale), the radio's
+  receive gain with −/+ (QDX `AG`, QMX `RG`; remembered per band and set again after
+  a band change or a reconnect, since the radios forget it at power-off), and the
+  output power. The QDX and QMX always send full power, which only the supply voltage
+  sets, so ft8d shows `radio.power_w` (default 5 W); the QMX also reports the watts and
+  SWR it measures during each transmission. Through hamlib the power can be set in
+  10 % steps.
 * **Band**: decodes per slot. Green rows are CQs, red rows are addressed to you, and
   dimmed rows are stations already worked. Badges mark a new DXCC or new-on-band.
   Tap a row for details and **Call**.
@@ -91,6 +99,22 @@ that the plain URL works. On Android, "Add to Home screen" gives you an app icon
 * **Map**: stations heard, QSOs, who heard you (PSK Reporter) and the greyline.
 * **Stats**, **Activity** (what the station decided and why, e.g. "Answering
   JA1XYZ (Japan, 8 900 km)") and **Settings**.
+
+### Band hopping: take turns, or stay on the best band
+
+Tick the bands under **Settings → Band hopping** (or `bands.hop` in `config.toml`):
+
+* **Take turns** (`hop_mode = "rotate"`): switch to the next band every `hop_minutes`.
+* **Stay on the best one** (`hop_mode = "best"`): every `hop_minutes` ft8d listens to
+  each other band for `check_slots` decoded slots (8, about 2 minutes), counts the
+  stations heard there that are not worked on that band yet, compares that with the
+  last 8 slots on the current band, and moves only for a clear win (20 % and 2
+  stations more). Rules like "20 m by day, 40 m at night" or "lower bands during a
+  geomagnetic storm" then follow from what is actually heard, and the count drops on
+  a band as you work its stations, so the station drifts to where the new ones are.
+
+Either way a hop waits for the QSO in progress, and picking a band by hand pauses
+hopping for an hour.
 
 ## Importing your old logs (worked before)
 
@@ -198,7 +222,9 @@ and consider `operator_timeout_min`. Check what your licence allows.
 * **Sideband (QMX only)**: after every frequency change ft8d sends `MD6;` and
   asserts `Q1;` = `Q10;` (USB). An LSB QMX hears nothing on FT8 while looking
   healthy. The QDX's Q-parameters mean other things, so the QDX only ever gets
-  `FA`, `TX`/`RX` and the `FA`/`TQ`/`VN` queries.
+  `FA`, `TX`/`RX`, `AG` and the `FA`/`TQ`/`VN`/`AG` queries.
+* **Receive gain**: `AG` on the QDX (careful: `AG0;` *sets* 0 dB there, it is not the
+  Kenwood read), `RG` on the QMX, whose `AG` is the headphone volume.
 * **Stuck TX guard**: the 10 s radio poll also reads `TQ;`. If the radio is keyed
   while ft8d is not transmitting, ft8d sends `RX;` and reports it.
 * **ALSA `Digital In` capture switch** resets to off on every replug, which gives
@@ -228,11 +254,11 @@ All `/api/*` endpoints need `Authorization: Bearer <token>` (or `?token=`):
 | | |
 |---|---|
 | `GET /api/state` | status, recent slots, activity |
-| `GET /api/ws` | WebSocket: `status`, `decodes`, `tx`, `event`, `qso_logged`, `heard_by`; binary waterfall rows (type 1) and, after `{"type":"listen","on":true}`, receiver audio (type 2) |
+| `GET /api/ws` | WebSocket: `status`, `decodes`, `tx`, `event`, `qso_logged`, `heard_by`, `level` (once a second); binary waterfall rows (type 1) and, after `{"type":"listen","on":true}`, receiver audio (type 2) |
 | `GET /api/qsos?q=&limit=` · `DELETE /api/qsos/{id}` | the log |
 | `GET /api/log.adi` | ADIF export |
 | `GET /api/decodes?minutes=` · `/api/heard?minutes=` · `/api/stats?hours=` · `/api/events` · `/api/tx` | history |
-| `POST /api/control` | `{"action": "arm", "on": true}`, `halt`, `mode`, `band`, `call`, `tx_freq`, `skip`, `cq_resume`, `settings` |
+| `POST /api/control` | `{"action": "arm", "on": true}`, `halt`, `mode`, `band`, `call`, `tx_freq`, `skip`, `cq_resume`, `settings`, `rx_gain` (`db`), `tx_power` (`pct`) |
 
 ## Tests
 

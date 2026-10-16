@@ -168,7 +168,7 @@ function onStatus(st) {
   else { pill.className = "pill rx"; pill.textContent = "RX"; }
   $("#halt").classList.toggle("hot", !!st.transmitting);
   $("#log-count").textContent = st.qso_count || "";
-  renderBanner(st); renderQso(st.qso); renderMarks(); renderSysinfo(st); renderRig(st);
+  renderBanner(st); renderQso(st.qso); renderMarks(); renderSysinfo(st); renderRig(st); renderHopLast(st);
   if (st.level) onLevel(st.level);
   if (!$("#settings").dataset.dirty) fillSettings(st);
 }
@@ -744,6 +744,7 @@ function fillSettings(st) {
   f.txf_mode.value = st.tx_freq ? "fixed" : "auto";
   f.tx_freq.value = st.tx_freq || 1500;
   f.hop_minutes.value = st.hop_minutes;
+  f.hop_mode.value = st.hop_mode || "rotate";
   f.waterfall.checked = S.waterfall;
   $("#hop-bands").innerHTML = st.bands.map((b) => `<label><input type="checkbox" name="hop" value="${b}" ${st.hop.includes(b) ? "checked" : ""}> ${b}</label>`).join("");
 }
@@ -755,11 +756,19 @@ $("#settings").addEventListener("submit", async (e) => {
   const values = {
     hunt_filter: f.hunt_filter.value, hunt_min_snr: +f.hunt_min_snr.value, cq_modifier: f.cq_modifier.value.trim(),
     max_tries: +f.max_tries.value, hop: $$("input[name=hop]:checked", f).map((x) => x.value), hop_minutes: +f.hop_minutes.value,
+    hop_mode: f.hop_mode.value,
   };
   const ok = (await control({ action: "settings", values })) &&
     (await control({ action: "tx_freq", freq: f.txf_mode.value === "fixed" ? +f.tx_freq.value : 0 }));
   if (ok) { delete f.dataset.dirty; toast("Saved"); }
 });
+function renderHopLast(st) {
+  const c = st.band_check, el = $("#hop-last");
+  el.hidden = !c || st.hop_mode !== "best";
+  if (!c) return;
+  const parts = Object.entries(c.scores).map(([b, n]) => `${b} ${n}`).join(", ");
+  el.textContent = `Last check ${hm(c.ts)}Z, stations not worked yet in ${c.slots} slots: ${parts}. Chose ${c.band}.`;
+}
 $("#logout").addEventListener("click", () => { store("ft8d.token", null); S.token = ""; askToken(); });
 function renderSysinfo(st) {
   const ok = (b) => (b ? '<span class="ok">ok</span>' : '<span class="bad">no</span>');
