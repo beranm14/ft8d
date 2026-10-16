@@ -1,0 +1,47 @@
+---
+ft8d_repo: https://github.com/beranm14/ft8d.git
+ft8d_version: main
+ft8d_install_dir: /opt/ft8d
+ft8d_user: ft8d
+ft8d_config_dir: /etc/ft8d
+ft8d_data_dir: /var/lib/ft8d
+
+# Required.
+ft8d_callsign: ""
+ft8d_grid: ""
+
+# Generated once per host and kept on the controller in credentials/<host>/ft8d_token.
+ft8d_token: >-
+  {{ lookup('ansible.builtin.password',
+            playbook_dir ~ '/credentials/' ~ inventory_hostname ~ '/ft8d_token',
+            chars=['ascii_letters', 'digits'], length=24) }}
+ft8d_port: 8073
+
+# A headless Pi: ALSA directly (no PipeWire), lighter decoding. Run the role once,
+# then set [decoder] from the benchmark it prints.
+ft8d_config_defaults:
+  radio:
+    backend: qmx
+    port: auto
+  audio:
+    backend: alsa
+    input: "plughw:CARD=Transceiver"
+    output: "plughw:CARD=Transceiver"
+  decoder:
+    depth: 2
+    fast_depth: 1
+    decode_at_s: 13.0
+  bands:
+    start: 20m
+    tx: [40m, 20m]
+  auto:
+    mode: monitor
+  pskreporter:
+    upload: false
+
+# Merged over ft8d_config_defaults section by section, e.g.
+#   ft8d_config: {auto: {mode: hunt}, pskreporter: {upload: true}}
+ft8d_config: {}
+
+ft8d_selftest: true
+ft8d_benchmark: true

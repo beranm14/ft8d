@@ -1,0 +1,8 @@
+---
+ft8d:
+  hosts:
+    ft8d-role-test:
+      ansible_connection: community.docker.docker
+      ft8d_callsign: PA9XYZ
+      ft8d_grid: JO22DB
+      ft8d_repo: /src

@@ -1,0 +1,10 @@
+---
+galaxy_info:
+  role_name: ft8d
+  description: Headless FT8 station (ft8d) on Raspberry Pi OS / Debian 12+
+  license: open
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Debian
+      versions: [bookworm, trixie]
+dependencies: []

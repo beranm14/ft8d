@@ -1,0 +1,10 @@
+---
+- name: Restart ft8d
+  ansible.builtin.systemd:
+    name: ft8d
+    state: restarted
+    daemon_reload: true
+
+- name: Reload udev
+  ansible.builtin.command: udevadm control --reload-rules
+  changed_when: true

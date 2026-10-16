@@ -1,0 +1,6 @@
+---
+- name: Install ft8d
+  hosts: ft8d
+  become: true
+  roles:
+    - ft8d

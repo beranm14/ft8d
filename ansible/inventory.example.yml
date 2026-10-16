@@ -1,0 +1,11 @@
+---
+# cp inventory.example.yml inventory.yml, then: ansible-playbook -i inventory.yml site.yml
+ft8d:
+  hosts:
+    raspberrypi.local:
+      ansible_user: pi
+      ft8d_callsign: N0CALL
+      ft8d_grid: AA00AA
+      # ft8d_config:
+      #   auto: {mode: hunt}
+      #   decoder: {depth: 2, fast_depth: 1, decode_at_s: 12.6}

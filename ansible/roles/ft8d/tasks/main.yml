@@ -1,0 +1,142 @@
+---
+- name: Check the required variables
+  ansible.builtin.assert:
+    that:
+      - ft8d_callsign | length > 0
+      - ft8d_grid | length >= 4
+    fail_msg: "Set ft8d_callsign and ft8d_grid for {{ inventory_hostname }}"
+    quiet: true
+
+- name: Check the Python version
+  ansible.builtin.assert:
+    that:
+      - ansible_python.version.major == 3
+      - ansible_python.version.minor >= 11
+    fail_msg: >-
+      {{ inventory_hostname }} has Python {{ ansible_python_version }}; ft8d needs 3.11+,
+      i.e. Raspberry Pi OS / Debian 12 (bookworm) or newer.
+    quiet: true
+
+- name: Install packages
+  ansible.builtin.apt:
+    name:
+      - git
+      - python3
+      - python3-numpy
+      - python3-aiohttp
+      - wsjtx
+      - alsa-utils
+      - procps
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the ft8d user
+  ansible.builtin.user:
+    name: "{{ ft8d_user }}"
+    system: true
+    home: "{{ ft8d_data_dir }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+    groups: [dialout, audio]
+    append: true
+
+- name: Fetch ft8d
+  ansible.builtin.git:
+    repo: "{{ ft8d_repo }}"
+    dest: "{{ ft8d_install_dir }}"
+    version: "{{ ft8d_version }}"
+  register: ft8d_git
+  notify: Restart ft8d
+
+- name: Precompile the Python modules
+  ansible.builtin.command: python3 -m compileall -q {{ ft8d_install_dir }}/ft8d
+  when: ft8d_git.changed
+  changed_when: true
+
+- name: Create the config and data directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ ft8d_user }}"
+    mode: "0750"
+  loop:
+    - { path: "{{ ft8d_config_dir }}", owner: root }
+    - { path: "{{ ft8d_data_dir }}", owner: "{{ ft8d_user }}" }
+
+- name: Write the configuration
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: "{{ ft8d_config_dir }}/config.toml"
+    owner: root
+    group: "{{ ft8d_user }}"
+    mode: "0640"
+  notify: Restart ft8d
+
+- name: Keep ModemManager off the radio's serial port
+  ansible.builtin.copy:
+    src: "{{ ft8d_install_dir }}/udev/99-qmx.rules"
+    dest: /etc/udev/rules.d/99-qmx.rules
+    remote_src: true
+    mode: "0644"
+  notify: Reload udev
+
+- name: Install the systemd service
+  ansible.builtin.template:
+    src: ft8d.service.j2
+    dest: /etc/systemd/system/ft8d.service
+    mode: "0644"
+  notify: Restart ft8d
+
+- name: Self-test against this machine's WSJT-X (encode, decode, QSO logic)
+  ansible.builtin.command:
+    cmd: python3 -m unittest tests.test_core.MessageTests tests.test_core.CodecTests tests.test_core.SequencerTests
+    chdir: "{{ ft8d_install_dir }}"
+  environment:
+    PYTHONDONTWRITEBYTECODE: "1"
+  changed_when: false
+  when: ft8d_selftest
+
+- name: Benchmark the decoder
+  ansible.builtin.command:
+    cmd: python3 -m ft8d.bench
+    chdir: "{{ ft8d_install_dir }}"
+  environment:
+    PYTHONDONTWRITEBYTECODE: "1"
+  register: ft8d_bench
+  changed_when: false
+  failed_when: ft8d_bench.rc not in [0, 1]
+  when: ft8d_benchmark
+
+- name: Show the benchmark
+  ansible.builtin.debug:
+    msg: "{{ ft8d_bench.stdout_lines }}"
+  when: ft8d_benchmark
+
+- name: Enable and start ft8d
+  ansible.builtin.systemd:
+    name: ft8d
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Apply pending restarts
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for the web client
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ ft8d_port }}/api/state"
+    headers:
+      Authorization: "Bearer {{ ft8d_token }}"
+  register: ft8d_state
+  until: ft8d_state.status == 200
+  retries: 15
+  delay: 2
+
+- name: Show how to connect
+  ansible.builtin.debug:
+    msg:
+      - "ft8d is running: http://{{ ansible_default_ipv4.address | default(inventory_hostname) }}:{{ ft8d_port }}/#token={{ ft8d_token }}"
+      - "radio: {{ ft8d_state.json.status.radio.error or 'connected' }} / audio: {{ ft8d_state.json.status.audio.error or 'ok' }}"
+      - "logs: journalctl -u ft8d -f"

@@ -1,0 +1,20 @@
+# Managed by Ansible (role ft8d). Local edits are overwritten on the next run.
+{% set cfg = ft8d_config_defaults | combine(ft8d_config, recursive=True) %}
+{% set server = {'listen': '0.0.0.0', 'port': ft8d_port | int, 'token': ft8d_token,
+                 'data_dir': ft8d_data_dir} | combine(cfg.server | default({})) %}
+
+[station]
+callsign = {{ ft8d_callsign | upper | to_json }}
+grid = {{ ft8d_grid | upper | to_json }}
+
+[server]
+{% for k, v in server.items() if v is not none %}
+{{ k }} = {{ v | to_json }}
+{% endfor %}
+{% for section, values in cfg.items() if section not in ['station', 'server'] %}
+
+[{{ section }}]
+{% for k, v in values.items() if v is not none %}
+{{ k }} = {{ v | to_json }}
+{% endfor %}
+{% endfor %}

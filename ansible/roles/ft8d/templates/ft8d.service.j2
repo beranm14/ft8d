@@ -1,0 +1,18 @@
+[Unit]
+Description=ft8d headless FT8 station
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target sound.target
+
+[Service]
+User={{ ft8d_user }}
+Group={{ ft8d_user }}
+SupplementaryGroups=dialout audio
+WorkingDirectory={{ ft8d_install_dir }}
+ExecStart=/usr/bin/python3 -m ft8d -c {{ ft8d_config_dir }}/config.toml
+Environment=PYTHONDONTWRITEBYTECODE=1
+Nice=-5
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
