@@ -49,6 +49,23 @@ def arm_capture_switch(spec):
         return False
 
 
+def arm_playback_switch(spec):
+    """ALSA backend: unmute (and, where the control has one, max out) the radio's
+    playback control. The QMX/QDX expose 'PCM' as a switch only."""
+    if not spec or ":" not in spec:
+        return False
+    card, control = spec.split(":", 1)
+    try:
+        for args in (["100%", "unmute"], ["on"]):
+            r = subprocess.run(["amixer", "-c", card, "sset", control, *args],
+                               capture_output=True, timeout=5)
+            if r.returncode == 0:
+                return True
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return False
+
+
 class Capture:
     def __init__(self, cfg, on_rows=None, on_audio=None):
         a = cfg["audio"]
@@ -212,9 +229,12 @@ class Player:
         self.level = float(a.get("tx_level", 0.95))
         self.latency = float(a.get("latency_s", 0.05))
         self.set_volume = bool(a.get("set_sink_volume", True))
+        self.playback_switch = a.get("alsa_playback_switch", "")
 
     def _device(self):
         if self.backend == "alsa":
+            if self.set_volume:
+                arm_playback_switch(self.playback_switch)
             return self.spec
         dev = resolve_device(self.spec, "sink")
         if not dev:
@@ -227,7 +247,7 @@ class Player:
     def _cmd(self, dev):
         if self.backend == "alsa":
             return ["aplay", "-q", "-D", dev, "-c", "1", "-r", str(self.rate), "-f", "FLOAT_LE",
-                    "-t", "raw"]
+                    "-t", "raw", "--buffer-time=100000"]
         return ["pacat", "--playback", f"--device={dev}", f"--rate={self.rate}", "--channels=1",
                 "--format=float32le", "--raw", "--latency-msec=60"]
 

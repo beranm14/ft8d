@@ -33,6 +33,7 @@ DEFAULTS = {
         "tx_level": 0.95,            # QMX needs near-full-scale audio to key at all
         "set_sink_volume": True,     # force the output sink to 100 %, unmuted, before TX
         "alsa_capture_switch": "Transceiver:Digital In",  # re-armed on every (re)start; "" = off
+        "alsa_playback_switch": "Transceiver:PCM",        # alsa backend: unmuted before each TX
         "latency_s": 0.05,
     },
     "decoder": {

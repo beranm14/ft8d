@@ -29,6 +29,7 @@ rate = 48000
 tx_level = 0.95                 # QMX: needs near-full-scale audio or it shows "E" and never keys
 set_sink_volume = true          # force the output to 100 %, unmuted, before each transmission
 alsa_capture_switch = "Transceiver:Digital In"  # QMX: re-armed on every (re)start; "" to disable
+alsa_playback_switch = "Transceiver:PCM"        # alsa backend: unmuted before each TX; "" to disable
 latency_s = 0.05                # playback latency compensation
 
 [decoder]
