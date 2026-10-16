@@ -15,6 +15,8 @@ class FakeQmx:
         self.md = "6"
         self.q1 = sideband          # starts on LSB to exercise the Q10 assertion
         self.tx = False
+        self.ag = 54                # QDX: receive gain; QMX: headphone volume
+        self.rg = 60                # QMX: receive gain
         self.log = []
         self.saw_crlf = False
         threading.Thread(target=self._run, daemon=True).start()
@@ -41,6 +43,20 @@ class FakeQmx:
             self.tx = False
         elif cmd == "TQ":
             return f"TQ{int(self.tx)};"
+        elif cmd == "AG" and self.model == "QDX":
+            return f"AG{self.ag:02d};"
+        elif cmd.startswith("AG") and self.model == "QDX":
+            self.ag = int(cmd[2:])
+        elif cmd == "RG" and self.model == "QMX":
+            return f"RG{self.rg:03d};"
+        elif cmd.startswith("RG") and self.model == "QMX":
+            self.rg = int(cmd[2:])
+        elif cmd == "PC" and self.model == "QMX":
+            return "PC45;" if self.tx else "PC0;"
+        elif cmd == "SW" and self.model == "QMX":
+            return "SW121;" if self.tx else "SW;"
+        else:
+            return "?;"
         return None
 
     def _run(self):

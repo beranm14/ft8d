@@ -321,6 +321,107 @@ class QmxCatTests(unittest.TestCase):
         r.close()
 
 
+    def test_qdx_gain_is_ag_and_no_meter(self):
+        from ft8d.radio import QmxRadio, RadioError
+        from tests.fake_qmx import FakeQmx
+        fake = FakeQmx(model="QDX")
+        cfg = config.load()
+        cfg["radio"]["port"] = fake.path
+        r = QmxRadio(cfg)
+        r.open()
+        self.assertEqual(r.gain_db, 54)
+        self.assertEqual(r.set_gain(40), 40)
+        self.assertEqual((fake.ag, r.get_gain()), (40, 40))
+        self.assertRaises(RadioError, r.set_gain, 100)
+        r.ptt(True)
+        self.assertIsNone(r.tx_meter())
+        r.ptt(False)
+        self.assertNotIn("AG0", fake.log)
+        self.assertFalse([c for c in fake.log if c.startswith(("RG", "PC", "SW", "MD", "Q"))], fake.log)
+        self.assertEqual(r.info()["power_w"], 5)
+        self.assertFalse(r.info()["power_settable"])
+        r.close()
+
+    def test_qmx_gain_is_rg_and_meter_reads_power_and_swr(self):
+        from ft8d.radio import QmxRadio
+        from tests.fake_qmx import FakeQmx
+        fake = FakeQmx(sideband="0")
+        cfg = config.load()
+        cfg["radio"]["port"] = fake.path
+        r = QmxRadio(cfg)
+        r.open()
+        self.assertEqual(r.gain_db, 60)
+        r.set_gain(48)
+        self.assertEqual((fake.rg, fake.ag), (48, 54))
+        r.ptt(True)
+        time.sleep(0.05)
+        self.assertEqual(r.tx_meter(), {"w": 4.5, "swr": 1.21})
+        r.ptt(False)
+        r.close()
+
+
+@unittest.skipUnless(__import__("shutil").which("rigctld"), "hamlib's rigctld is not installed")
+class HamlibPowerTests(unittest.TestCase):
+    def test_dummy_rig_power(self):
+        import socket
+        from ft8d.radio import HamlibRadio
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        cfg = config.load()
+        cfg["radio"].update(backend="hamlib", rigctld=f"127.0.0.1:{port}", rigctld_args=["-m", "1"])
+        r = HamlibRadio(cfg)
+        r.open()
+        try:
+            self.assertTrue(r.power_settable)
+            self.assertIsNone(r.gain_range)
+            self.assertEqual(r.set_power(40), 40)
+            self.assertEqual(r.power_w, 40)
+            self.assertIsNotNone(r.tx_meter()["w"])
+        finally:
+            r.close()
+
+
+class LevelAndGainTests(unittest.TestCase):
+    def test_meter(self):
+        from ft8d.dsp import Meter
+        m = Meter(12000)
+        t = np.arange(12000) / 12000
+        x = 0.4 + 0.1 * np.sin(2 * np.pi * 1000 * t)
+        self.assertIsNone(m.feed(x[:6000]))
+        lv = m.feed(x[6000:])
+        self.assertAlmostEqual(lv["rms_db"], 20 * np.log10(0.1 / np.sqrt(2)), delta=0.3)
+        self.assertAlmostEqual(lv["peak_db"], 20 * np.log10(0.5), delta=0.1)
+        self.assertEqual(m.feed(np.zeros(12000)), {"rms_db": None, "peak_db": None})
+
+    def test_gain_is_remembered_per_band(self):
+        from ft8d.engine import Engine
+        with tempfile.TemporaryDirectory() as d:
+            cfg = config.load()
+            cfg["station"].update(callsign="PA9XYZ", grid="JO22DB")
+            cfg["server"]["data_dir"] = d
+            cfg["radio"]["backend"] = cfg["audio"]["backend"] = "sim"
+
+            async def run():
+                e = Engine(cfg)
+                e.radio.open()
+                await e.set_gain(40)
+                await e.set_band("40m")
+                await e.set_gain(30)
+                await e.set_band("20m")
+                self.assertEqual(e.radio.gain_db, 40)
+                with self.assertRaises(ValueError):
+                    await e.set_gain(120)
+                await e.set_power(50)
+                self.assertEqual((e.radio.power_pct, e.radio.power_w), (50, 2.5))
+                e2 = Engine(cfg)
+                e2.radio.open()
+                self.assertEqual(e2.gains, {"20m": 40, "40m": 30})
+                await e2.set_band("40m")
+                self.assertEqual(e2.radio.gain_db, 30)
+            asyncio.run(run())
+
+
 class FreqPickerTests(unittest.TestCase):
     def test_avoids_signals_and_low_edge(self):
         fp = FreqPicker()

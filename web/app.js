@@ -137,6 +137,7 @@ function onJson(m) {
       break;
     case "heard_by":
       S.heardBy = m.items; if (S.tab === "map") loadMap(); break;
+    case "level": onLevel(m); break;
   }
 }
 
@@ -167,7 +168,8 @@ function onStatus(st) {
   else { pill.className = "pill rx"; pill.textContent = "RX"; }
   $("#halt").classList.toggle("hot", !!st.transmitting);
   $("#log-count").textContent = st.qso_count || "";
-  renderBanner(st); renderQso(st.qso); renderMarks(); renderSysinfo(st);
+  renderBanner(st); renderQso(st.qso); renderMarks(); renderSysinfo(st); renderRig(st);
+  if (st.level) onLevel(st.level);
   if (!$("#settings").dataset.dirty) fillSettings(st);
 }
 function filterLabel(f) {
@@ -270,6 +272,79 @@ function applyWaterfallPref() {
   $("#wf-wrap").classList.toggle("off", !S.waterfall);
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "waterfall", on: S.waterfall }));
 }
+
+/* ---------- input level, receive gain, output power ---------- */
+const LV = { gain: null, gainT: null, pwr: null, pwrT: null };
+const fmtW = (w) => (w >= 10 ? Math.round(w) : +w.toFixed(1)) + " W";
+function onLevel(m) {
+  const pos = (db) => Math.max(0, Math.min(100, ((db + 90) / 90) * 100));
+  const off = m.tx || m.rms_db == null;
+  const clip = !off && m.peak_db != null && m.peak_db > -1;
+  $("#lvl-fill").style.width = off ? "0" : `${pos(m.rms_db)}%`;
+  $("#lvl-peak").style.left = off || m.peak_db == null ? "0" : `calc(${pos(m.peak_db)}% - 2px)`;
+  $("#lvl-txt").textContent = m.tx ? "TX" : m.rms_db == null ? "silent" : `${Math.round(m.rms_db)} dBFS`;
+  const el = $("#lvl");
+  el.classList.toggle("clip", clip);
+  el.classList.toggle("low", !off && !clip && m.rms_db < -80);
+  el.title = m.tx ? "Transmitting: the receiver is muted."
+    : `Receiver input over the last second: ${m.rms_db == null ? "silent" : m.rms_db.toFixed(1) + " dBFS"} RMS, peak ${m.peak_db == null ? "—" : m.peak_db.toFixed(1) + " dBFS"} (the white tick; the right end of the bar is 0 dBFS, where it clips).\n`
+      + "Lower the gain if the peak reaches the end. ft8d evens out the level before decoding, so anything from about −80 to −10 dBFS decodes the same.";
+}
+function renderRig(st) {
+  const r = st.radio, who = r.model || r.backend;
+  const g = $("#gain-box");
+  g.hidden = !r.gain_range;
+  if (r.gain_range) {
+    const v = LV.gain ?? r.gain_db;
+    $("#gain-txt").textContent = v == null ? "—" : `${v} dB`;
+    g.title = `Receive gain of the ${who} on ${st.band}, ${r.gain_range[0]}–${r.gain_range[1]} dB. ft8d remembers it per band and sets it again when the radio reconnects.`;
+    $$("#gain-box .step").forEach((b) => (b.disabled = !r.connected || v == null || v + +b.dataset.gain < r.gain_range[0] || v + +b.dataset.gain > r.gain_range[1]));
+  }
+  const p = $("#pwr-box");
+  const m = r.meter && r.meter.w != null ? r.meter : null;
+  let txt = "—", title;
+  if (r.power_settable) {
+    const pct = LV.pwr ?? r.power_pct;
+    txt = pct == null ? "—" : `${Math.round(pct)}%${r.power_w && LV.pwr == null ? " · " + fmtW(r.power_w) : ""}`;
+    title = `Output power set on the ${who}.`;
+  } else if (r.power_w) {
+    txt = fmtW(r.power_w);
+    title = r.backend === "qmx"
+      ? `The ${who} always transmits at full power, which only its supply voltage sets (about 5 W). It cannot be changed or measured over CAT; this figure is radio.power_w from config.toml.`
+      : "Nominal output from radio.power_w in config.toml.";
+  }
+  if (m) {
+    txt = `${fmtW(m.w)}${m.swr ? " · SWR " + m.swr.toFixed(1) : ""}`;
+    title = `Measured by the ${who} at ${hms(m.ts)}Z, during the last transmission.` + (r.power_settable ? "" : " It cannot be changed over CAT: the supply voltage sets it.");
+  }
+  $("#pwr-txt").textContent = txt;
+  p.title = title || "";
+  p.classList.toggle("on", !!st.transmitting);
+  $$("#pwr-box .step").forEach((b) => {
+    b.hidden = !r.power_settable;
+    const v = (LV.pwr ?? r.power_pct) + +b.dataset.pwr;
+    b.disabled = !r.connected || r.power_pct == null || v < 10 || v > 100;
+  });
+}
+function nudge(kind, delta) {
+  const st = S.status; if (!st) return;
+  const r = st.radio;
+  const cur = kind === "gain" ? LV.gain ?? r.gain_db : LV.pwr ?? r.power_pct;
+  if (cur == null) return;
+  const [lo, hi] = kind === "gain" ? r.gain_range : [10, 100];
+  const v = Math.max(lo, Math.min(hi, kind === "gain" ? cur + delta : Math.round((cur + delta) / 10) * 10));
+  LV[kind === "gain" ? "gain" : "pwr"] = v;
+  renderRig(st);
+  const key = kind === "gain" ? "gainT" : "pwrT";
+  clearTimeout(LV[key]);
+  LV[key] = setTimeout(async () => {
+    await control(kind === "gain" ? { action: "rx_gain", db: v } : { action: "tx_power", pct: v });
+    if ((kind === "gain" ? LV.gain : LV.pwr) === v) LV[kind === "gain" ? "gain" : "pwr"] = null;
+    renderRig(S.status);
+  }, 400);
+}
+$$("#gain-box .step").forEach((b) => b.addEventListener("click", () => nudge("gain", +b.dataset.gain)));
+$$("#pwr-box .step").forEach((b) => b.addEventListener("click", () => nudge("pwr", +b.dataset.pwr)));
 
 /* ---------- listen ---------- */
 const LS = { on: false, ctx: null, out: null, next: 0, frames: 0, watch: null };
@@ -693,6 +768,8 @@ function renderSysinfo(st) {
     ["Radio", `${ok(st.radio.connected)} ${esc(st.radio.model || st.radio.backend)}${st.radio.firmware ? " fw " + esc(st.radio.firmware) : ""}${st.radio.keyed ? ' <span class="bad">KEYED</span>' : ""} ${esc(st.radio.error || "")}`],
     ["Audio", `${ok(st.audio.ok)} ${esc(st.audio.device || "")} ${esc(st.audio.error || "")}`],
     ["Decoder", st.decoder.ms != null ? `${st.decoder.ms} ms per slot, input ${st.decoder.level_db != null ? st.decoder.level_db.toFixed(1) + " dBFS" : "—"}` : "—"],
+    ["RX gain", st.radio.gain_range ? (st.radio.gain_db != null ? `${st.radio.gain_db} dB on ${esc(st.band)}` : "—") : "not adjustable from ft8d"],
+    ["TX power", st.radio.power_settable ? `${st.radio.power_pct}%${st.radio.power_w ? " (" + fmtW(st.radio.power_w) + ")" : ""}` : st.radio.power_w ? `${fmtW(st.radio.power_w)}${st.radio.backend === "qmx" ? ", fixed by the supply voltage" : ", nominal"}` : "—"],
     ["Last decode", st.decoder.last ? `${hms(st.decoder.last.slot)}Z, ${st.decoder.last.count} messages` : "—"],
     ["Clock", `${ok(st.ntp !== false)} NTP${st.clock_dt != null ? `, median DT ${st.clock_dt.toFixed(2)} s` : ""}`],
     ["TX bands", esc(st.tx_bands.join(", "))],

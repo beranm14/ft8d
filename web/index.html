@@ -69,6 +69,26 @@
   <div class="wf-scale mono"><span>0</span><span>500</span><span>1000</span><span>1500</span><span>2000</span><span>2500</span><span>3000</span></div>
 </section>
 
+<section class="meters" aria-label="Receiver input and output power">
+  <div class="mtr" id="lvl">
+    <span class="lbl">In</span>
+    <span class="bar" aria-hidden="true"><i id="lvl-fill"></i><b id="lvl-peak"></b></span>
+    <span id="lvl-txt" class="mono lvl-txt">—</span>
+  </div>
+  <div class="mtr" id="gain-box" hidden>
+    <span class="lbl">Gain</span>
+    <button type="button" class="step" data-gain="-1" aria-label="Lower the receive gain">−</button>
+    <span id="gain-txt" class="mono val">—</span>
+    <button type="button" class="step" data-gain="1" aria-label="Raise the receive gain">+</button>
+  </div>
+  <div class="mtr" id="pwr-box">
+    <span class="lbl">Out</span>
+    <button type="button" class="step" data-pwr="-10" aria-label="Lower the output power" hidden>−</button>
+    <span id="pwr-txt" class="mono val">—</span>
+    <button type="button" class="step" data-pwr="10" aria-label="Raise the output power" hidden>+</button>
+  </div>
+</section>
+
 <nav class="tabs" role="tablist">
   <button data-tab="band" class="active">Band</button>
   <button data-tab="log">Log <span id="log-count" class="count"></span></button>

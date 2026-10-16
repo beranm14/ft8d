@@ -91,6 +91,32 @@ def to_jt9_int16(x):
     return (y * 32767).astype("<i2"), 20 * math.log10(rms)
 
 
+class Meter:
+    """Receiver level over `period` seconds: RMS without DC, and the raw peak (what clips)."""
+
+    def __init__(self, fs, period=1.0):
+        self.fs = fs
+        self.need = int(fs * period)
+        self.sq = self.n = 0
+        self.peak = 0.0
+
+    def feed(self, x):
+        x = np.asarray(x, dtype=np.float64)
+        if not x.size:
+            return None
+        self.sq += float(np.sum((x - x.mean()) ** 2))
+        self.peak = max(self.peak, float(np.max(np.abs(x))))
+        self.n += x.size
+        if self.n < self.need:
+            return None
+        rms = math.sqrt(self.sq / self.n)
+        out = {"rms_db": round(20 * math.log10(rms), 1) if rms > 1e-7 else None,
+               "peak_db": round(20 * math.log10(self.peak), 1) if self.peak > 1e-7 else None}
+        self.sq = self.n = 0
+        self.peak = 0.0
+        return out
+
+
 class Spectrum:
     """Turns a sample stream into waterfall rows (dB, 0-3000 Hz, 512 bins, ~5.9 Hz/bin)
     at `rows_per_s`, averaging non-overlapping FFTs inside each row."""

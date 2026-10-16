@@ -24,6 +24,8 @@ DEFAULTS = {
         "hamlib_mode": "PKTUSB",     # hamlib: mode to set with the frequency ("" = leave alone)
         "ptt": "cat",                # cat | vox
         "ptt_lead_s": 0.2,           # PTT before audio starts
+        "power_w": 5,                # shown as the output power when the radio can't report it
+                                     # (QDX/QMX: fixed by the supply voltage, ~5 W)
     },
     "audio": {
         "backend": "pulse",          # pulse | alsa | sim

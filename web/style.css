@@ -25,6 +25,7 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 body {
   font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -133,6 +134,22 @@ input[type="number"] { width: 6.5em; }
 .wf-scale { display: flex; justify-content: space-between; font-size: 10px; color: #8b98a5;
   background: #0b0d10; padding: 2px 4px; }
 .wf-wrap.off { display: none; }
+
+/* input level, receive gain, output power */
+.meters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin: 0 16px 10px; font-size: 13px; }
+.mtr { display: inline-flex; align-items: center; gap: 6px; }
+.mtr .lbl { color: var(--muted); }
+.mtr .bar { position: relative; width: 96px; height: 8px; border-radius: 4px; background: var(--bg-3);
+  border: 1px solid var(--line); overflow: hidden; }
+.mtr .bar i { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: var(--good); transition: width .3s; }
+.mtr .bar b { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; background: var(--text); transition: left .3s; }
+.lvl-txt { min-width: 5.6em; }
+#lvl.low .bar i { background: var(--warn); }
+#lvl.clip .bar i, #lvl.clip .bar b { background: var(--tx); }
+#lvl.clip .lvl-txt { color: var(--tx); font-weight: 700; }
+.mtr .step { padding: 0; width: 28px; height: 26px; line-height: 1; font-size: 16px; }
+.mtr .val { min-width: 3em; text-align: center; }
+#pwr-box.on .val { color: var(--tx); font-weight: 700; }
 
 /* tabs */
 .tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line);

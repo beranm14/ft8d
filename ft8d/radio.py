@@ -16,6 +16,9 @@ class RadioError(Exception):
 
 class Radio:
     name = "none"
+    gain_range = None           # (lo, hi) dB when the radio's receive gain can be set
+    power_settable = False
+    has_meter = False
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -23,6 +26,10 @@ class Radio:
         self.error = None
         self.dial = None
         self.lock = threading.Lock()
+        self.gain_db = None
+        self.power_pct = None
+        self.power_w = float(cfg["radio"].get("power_w") or 0) or None
+        self.meter = None
 
     def open(self):
         self.connected = True
@@ -44,9 +51,24 @@ class Radio:
         """True/False if the radio can tell whether it is transmitting, else None."""
         return None
 
+    def get_gain(self):
+        return self.gain_db
+
+    def set_gain(self, db):
+        raise RadioError("this radio's receive gain cannot be set from ft8d")
+
+    def set_power(self, pct):
+        raise RadioError("this radio's output power cannot be set from ft8d")
+
+    def tx_meter(self):
+        """While transmitting: {"w": watts, "swr": ratio} as far as the radio measures them."""
+        return None
+
     def info(self):
         return {"backend": self.name, "connected": self.connected, "error": self.error,
-                "dial": self.dial}
+                "dial": self.dial, "gain_db": self.gain_db, "gain_range": self.gain_range,
+                "power_w": self.power_w, "power_pct": self.power_pct,
+                "power_settable": self.power_settable, "meter": self.meter}
 
 
 class NoRadio(Radio):
@@ -56,6 +78,28 @@ class NoRadio(Radio):
 
 class SimRadio(Radio):
     name = "sim"
+    gain_range = (0, 99)
+    power_settable = True
+    has_meter = True
+
+    def __init__(self, cfg):
+        super().__init__(cfg)
+        self.gain_db = 54
+        self.power_pct = 100.0
+        self.max_w = self.power_w or 5.0
+        self.power_w = self.max_w
+
+    def set_gain(self, db):
+        self.gain_db = int(db)
+        return self.gain_db
+
+    def set_power(self, pct):
+        self.power_pct = float(pct)
+        self.power_w = round(self.max_w * self.power_pct / 100, 1)
+        return self.power_pct
+
+    def tx_meter(self):
+        return {"w": self.power_w, "swr": 1.1}
 
 
 class QmxRadio(Radio):
@@ -66,8 +110,14 @@ class QmxRadio(Radio):
       * QMX only: the sideband (Q1) is invisible to Kenwood CAT and can be left at LSB
         by a band change, which makes the receiver deaf to FT8 - so it is asserted to
         USB (Q10) after every frequency change, with DATA mode (MD6). The QDX's
-        Q-parameters mean other things, so nothing beyond FA/TX/RX is sent to it."""
+        Q-parameters mean other things, so nothing beyond FA/TX/RX/AG is sent to it;
+      * receive gain is per band and lasts until the radio is power-cycled: AG on the
+        QDX (where "AG0;" is a set, not the Kenwood read), RG on the QMX (whose AG is
+        the headphone volume);
+      * neither radio can set its output power (it follows the supply voltage); the
+        QMX measures it (PC, tenths of a watt) and SWR (SW) while transmitting."""
     name = "qmx"
+    gain_range = (0, 99)
 
     def __init__(self, cfg):
         super().__init__(cfg)
@@ -115,11 +165,54 @@ class QmxRadio(Radio):
             vn = self._ask("VN;")
             self.firmware = vn[2:-1] if vn.startswith("VN") else None
             self.model = "QMX" if "QMX" in vn else "QDX" if vn.startswith("VN") else "unknown"
+            self.has_meter = self.model == "QMX"
             self.connected = True
             self.error = None
+            self._read_gain()
 
     def info(self):
         return {**super().info(), "model": self.model, "firmware": self.firmware}
+
+    def _gain_cmd(self):
+        return "RG" if self.model == "QMX" else "AG"
+
+    def _read_gain(self):
+        c = self._gain_cmd()
+        r = self._ask(c + ";")
+        if r.startswith(c) and r.endswith(";") and r[2:-1].isdigit():
+            self.gain_db = int(r[2:-1])
+        return self.gain_db
+
+    def get_gain(self):
+        with self.lock:
+            if self.fd is None:
+                raise RadioError("not connected")
+            return self._read_gain()
+
+    def set_gain(self, db):
+        lo, hi = self.gain_range
+        db = int(db)
+        if not lo <= db <= hi:
+            raise RadioError(f"gain must be {lo}-{hi} dB")
+        with self.lock:
+            if self.fd is None:
+                raise RadioError("not connected")
+            self._send(f"{self._gain_cmd()}{db};")
+            time.sleep(0.1)
+            if self._read_gain() != db:
+                raise RadioError(f"gain did not take: asked {db} dB, radio says {self.gain_db}")
+            return db
+
+    def tx_meter(self):
+        if not self.has_meter:
+            return None
+        with self.lock:
+            if self.fd is None:
+                raise RadioError("not connected")
+            pc, sw = self._ask("PC;", timeout=0.5), self._ask("SW;", timeout=0.5)
+        w = int(pc[2:-1]) / 10 if pc.startswith("PC") and pc[2:-1].isdigit() else None
+        swr = int(sw[2:-1]) / 100 if sw.startswith("SW") and sw[2:-1].isdigit() else None
+        return {"w": w, "swr": swr} if w is not None or swr is not None else None
 
     def _close(self):
         if self.fd is not None:
@@ -240,6 +333,19 @@ class HamlibRadio(Radio):
             self.connected = True
             self.error = None
         self.dial = self.get_dial()
+        with self.lock:
+            try:
+                self.power_pct = round(float(self._cmd("l RFPOWER").splitlines()[0]) * 100, 1)
+                self.power_settable = True
+                self.power_w = None
+                self._power_watts()
+            except (RadioError, ValueError, IndexError):
+                self.power_settable = False
+            try:
+                self._meter_watts()
+                self.has_meter = True
+            except (RadioError, ValueError, IndexError):
+                self.has_meter = False
 
     def close(self):
         with self.lock:
@@ -287,6 +393,38 @@ class HamlibRadio(Radio):
     def ptt(self, on):
         with self.lock:
             self._cmd(f"T {1 if on else 0}")
+
+    def _power_watts(self):
+        try:
+            mw = self._cmd(f"\\power2mW {self.power_pct / 100:.3f} {self.dial or 14074000} "
+                           f"{self.mode or 'PKTUSB'}")
+            self.power_w = round(int(mw.splitlines()[0]) / 1000, 1)
+        except (RadioError, ValueError, IndexError):
+            pass
+
+    def _meter_watts(self):
+        return float(self._cmd("l RFPOWER_METER_WATTS").splitlines()[0])
+
+    def set_power(self, pct):
+        pct = float(pct)
+        if not 1 <= pct <= 100:
+            raise RadioError("power must be 1-100 %")
+        with self.lock:
+            self._cmd(f"L RFPOWER {pct / 100:.3f}")
+            self.power_pct = round(float(self._cmd("l RFPOWER").splitlines()[0]) * 100, 1)
+            self._power_watts()
+            return self.power_pct
+
+    def tx_meter(self):
+        if not self.has_meter:
+            return None
+        with self.lock:
+            w = self._meter_watts()
+            try:
+                swr = float(self._cmd("l SWR").splitlines()[0])
+            except (RadioError, ValueError, IndexError):
+                swr = None
+        return {"w": round(w, 1), "swr": round(swr, 2) if swr else None}
 
 
 def make_radio(cfg):

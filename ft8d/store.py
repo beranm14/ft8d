@@ -1,5 +1,6 @@
 """SQLite storage: every decode, every QSO, every transmission, and an activity log."""
 
+import json
 import sqlite3
 import time
 
@@ -24,6 +25,8 @@ CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, ts REAL, level TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS calls (
   call TEXT PRIMARY KEY, grid TEXT, last_seen INTEGER);
+CREATE TABLE IF NOT EXISTS settings (
+  k TEXT PRIMARY KEY, v TEXT);
 """
 
 
@@ -127,6 +130,13 @@ class Store:
     def add_tx(self, slot, band, dial, freq, text, reason):
         self.db.execute("INSERT INTO tx (slot, band, dial, freq, text, reason) VALUES (?,?,?,?,?,?)",
                         (slot, band, dial, freq, text, reason))
+
+    def get_setting(self, k, default=None):
+        r = self.db.execute("SELECT v FROM settings WHERE k=?", (k,)).fetchone()
+        return json.loads(r["v"]) if r else default
+
+    def set_setting(self, k, v):
+        self.db.execute("INSERT OR REPLACE INTO settings (k, v) VALUES (?,?)", (k, json.dumps(v)))
 
     def add_event(self, ts, level, text):
         self.db.execute("INSERT INTO events (ts, level, text) VALUES (?,?,?)", (ts, level, text))

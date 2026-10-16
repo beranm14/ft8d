@@ -17,7 +17,7 @@ from .audio import Capture, Player
 from .bands import FT8_DIAL, band_of
 from .codec import Decoder, EncodeError, encode
 from .cty import Cty
-from .dsp import FT8_TX_OFFSET_S, WATERFALL_HZ, Listener, ft8_waveform, waterfall_bytes
+from .dsp import FT8_TX_OFFSET_S, WATERFALL_HZ, Listener, Meter, ft8_waveform, waterfall_bytes
 from .freqpick import FreqPicker
 from .geo import distance_km, grid_to_latlon
 from .message import bare
@@ -99,6 +99,9 @@ class Engine:
         self.listen_count = 0
         self.listener = None
         self.listen_buf = b""
+        self.level_meter = None
+        self.level = None
+        self.gains = self.store.get_setting("rx_gain", {})
         for e in reversed(self.store.events(50)):
             self.events.append(e)
 
@@ -128,7 +131,14 @@ class Engine:
             self.loop.call_soon_threadsafe(self._rows_in_loop, rows, t)
 
     def _on_audio(self, x, t, fs):
-        """Audio thread: encode receiver audio for clients that pressed Listen."""
+        """Audio thread: the level meter, and receiver audio for clients that pressed Listen."""
+        if self.level_meter is None or self.level_meter.fs != fs:
+            self.level_meter = Meter(fs)
+        lv = self.level_meter.feed(x)
+        if lv is not None and self.loop is not None:
+            lv["tx"] = bool(self.tx_now) or t < self.audio.quiet_until
+            lv["t"] = t
+            self.loop.call_soon_threadsafe(self._send_level, lv)
         if not self.listen_count or self.loop is None:
             self.listener = None
             self.listen_buf = b""
@@ -140,6 +150,10 @@ class Engine:
             frame = struct.pack("<BdH", 2, t, Listener.RATE) + self.listen_buf
             self.listen_buf = b""
             self.loop.call_soon_threadsafe(self._send_listen, frame)
+
+    def _send_level(self, lv):
+        self.level = lv
+        self.broadcast({"type": "level", **lv})
 
     def _send_listen(self, frame):
         for c in list(self.clients):
@@ -180,6 +194,7 @@ class Engine:
             "radio": {**self.radio.info(), "keyed": self.radio_keyed}, "audio": self.audio.info(),
             "decoder": {"ms": self.decoder.last_ms, "level_db": self.decoder.last_level_db,
                         "last": self.last_decode},
+            "level": self.level,
             "ntp": self.ntp, "clock_dt": self.clock_dt, "uptime": time.time() - self.started,
             "bands": list(FT8_DIAL), "hop": self.cfg["bands"]["hop"],
             "hop_minutes": self.cfg["bands"]["hop_minutes"],
@@ -382,16 +397,21 @@ class Engine:
             play = asyncio.ensure_future(asyncio.to_thread(self.player.play, wave, start_at, stop, plan))
             keyed = False
             ok = False
+            meter = None
             try:
                 await sleep_until(start_at - lead)
                 if self.cfg["radio"]["ptt"] == "cat" and not stop.is_set():
                     await asyncio.to_thread(self.radio.ptt, True)
                     keyed = True
+                if self.radio.has_meter:
+                    meter = asyncio.create_task(self._read_tx_meter(start_at, stop))
                 ok = await asyncio.wait_for(play, timeout=16)
             except (RadioError, asyncio.TimeoutError, OSError, RuntimeError) as e:
                 stop.set()
                 self.event("error", f"TX failed: {e}")
             finally:
+                if meter:
+                    meter.cancel()
                 if keyed:
                     for _ in range(3):
                         try:
@@ -408,6 +428,19 @@ class Engine:
         finally:
             self.pending.pop(slot, None)
             self.push_status()
+
+    async def _read_tx_meter(self, start_at, stop):
+        for at in (2.0, 8.0):
+            await sleep_until(start_at + at)
+            if stop.is_set():
+                return
+            try:
+                m = await asyncio.to_thread(self.radio.tx_meter)
+            except RadioError:
+                return
+            if m:
+                self.radio.meter = {**m, "ts": time.time()}
+                self.push_status()
 
     def halt(self):
         self.seq.halt()
@@ -450,6 +483,10 @@ class Engine:
                 self.seq.qso.tx_freq = f
         elif a == "settings":
             self._settings(cmd.get("values") or {})
+        elif a == "rx_gain":
+            await self.set_gain(cmd.get("db"))
+        elif a == "tx_power":
+            await self.set_power(cmd.get("pct"))
         elif a == "skip":
             if self.seq.qso:
                 self.seq._finish("skipped by operator", cooldown=True)
@@ -490,6 +527,61 @@ class Engine:
         if "hop_minutes" in v:
             self.cfg["bands"]["hop_minutes"] = max(5, int(v["hop_minutes"]))
         self.event("info", "Settings changed: " + ", ".join(f"{k}={v[k]}" for k in v))
+
+    async def set_gain(self, db):
+        r = self.radio
+        if not r.gain_range:
+            raise ValueError(f"the receive gain of this radio ({r.name}) cannot be set from ft8d")
+        if not r.connected:
+            raise ValueError("radio is not connected")
+        lo, hi = r.gain_range
+        try:
+            db = int(db)
+        except (TypeError, ValueError):
+            raise ValueError("RX gain must be a whole number of dB") from None
+        if not lo <= db <= hi:
+            raise ValueError(f"RX gain must be {lo}-{hi} dB")
+        async with self.band_lock:
+            old = r.gain_db
+            try:
+                await asyncio.to_thread(r.set_gain, db)
+            except RadioError as e:
+                raise ValueError(str(e)) from None
+            self.gains[self.band] = db
+            self.store.set_setting("rx_gain", self.gains)
+        self.event("info", f"RX gain on {self.band}: {old} -> {db} dB")
+
+    async def apply_gain(self):
+        """The QDX/QMX forget a gain set over CAT when power-cycled: re-apply ours."""
+        r = self.radio
+        if not r.gain_range or not r.connected:
+            return
+        want = self.gains.get(self.band)
+        try:
+            if want is not None and want != await asyncio.to_thread(r.get_gain):
+                await asyncio.to_thread(r.set_gain, want)
+        except RadioError as e:
+            self.event("warn", f"RX gain {want} dB on {self.band} not applied: {e}")
+
+    async def set_power(self, pct):
+        r = self.radio
+        if not r.power_settable:
+            raise ValueError(f"the output power of this radio ({getattr(r, 'model', None) or r.name}) "
+                             "cannot be set from ft8d")
+        try:
+            pct = float(pct)
+        except (TypeError, ValueError):
+            raise ValueError("TX power must be a number of %") from None
+        if not 1 <= pct <= 100:
+            raise ValueError("TX power must be 1-100 %")
+        old = r.power_pct
+        try:
+            await asyncio.to_thread(r.set_power, pct)
+        except RadioError as e:
+            raise ValueError(str(e)) from None
+        was = "?" if old is None else f"{old:g}"
+        self.event("info", f"TX power: {was} -> {r.power_pct:g} %"
+                           + (f" ({r.power_w:g} W)" if r.power_w else ""))
 
     async def _manual_call(self, cmd):
         d = None
@@ -540,6 +632,7 @@ class Engine:
                     return
             self.band, self.dial = band, hz
             self.radio.dial = hz
+            await self.apply_gain()
             self.picker = FreqPicker()
             self.seq.picker = self.picker
             self.seq.cq_parity = None
@@ -557,6 +650,7 @@ class Engine:
                     if self.radio.name != "none":
                         await asyncio.to_thread(self.radio.set_dial, self.dial)
                     self.radio.dial = self.dial
+                    await self.apply_gain()
                     self.push_status()
                 except RadioError as e:
                     if self.radio.error != str(e):
@@ -570,6 +664,8 @@ class Engine:
                 continue
             try:
                 hz = await asyncio.to_thread(self.radio.get_dial)
+                if self.radio.gain_range:
+                    await asyncio.to_thread(self.radio.get_gain)
                 keyed = await asyncio.to_thread(self.radio.keyed)
                 self.radio_keyed = keyed
                 if keyed and not self.tx_now and not self.pending:
