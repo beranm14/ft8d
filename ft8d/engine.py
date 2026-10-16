@@ -17,7 +17,7 @@ from .audio import Capture, Player
 from .bands import FT8_DIAL, band_of
 from .codec import Decoder, EncodeError, encode
 from .cty import Cty
-from .dsp import FT8_TX_OFFSET_S, WATERFALL_HZ, ft8_waveform, waterfall_bytes
+from .dsp import FT8_TX_OFFSET_S, WATERFALL_HZ, Listener, ft8_waveform, waterfall_bytes
 from .freqpick import FreqPicker
 from .geo import distance_km, grid_to_latlon
 from .message import bare
@@ -73,10 +73,10 @@ class Engine:
             s = cfg["sim"]
             self.world = SimWorld(self.me, seed=s.get("seed") or None,
                                   n_cq=int(s["cq_stations"]), n_callers=int(s["callers"]))
-            self.audio = SimSource(self.world, self._on_rows, self.tx_slots)
+            self.audio = SimSource(self.world, self._on_rows, self.tx_slots, on_audio=self._on_audio)
             self.player = SimPlayer(self.world)
         else:
-            self.audio = Capture(cfg, on_rows=self._on_rows)
+            self.audio = Capture(cfg, on_rows=self._on_rows, on_audio=self._on_audio)
             self.player = Player(cfg)
         self.loop = None
         self.clients = set()
@@ -96,6 +96,8 @@ class Engine:
         self.band_lock = asyncio.Lock()
         self.hop_manual_until = 0
         self.radio_keyed = None
+        self.listen_count = 0
+        self.listener = None
         for e in reversed(self.store.events(50)):
             self.events.append(e)
 
@@ -123,6 +125,23 @@ class Engine:
         """Called from the audio thread with finished waterfall rows."""
         if self.loop is not None:
             self.loop.call_soon_threadsafe(self._rows_in_loop, rows, t)
+
+    def _on_audio(self, x, t, fs):
+        """Audio thread: encode receiver audio for clients that pressed Listen."""
+        if not self.listen_count or self.loop is None:
+            self.listener = None
+            return
+        if self.listener is None or self.listener.fs != fs:
+            self.listener = Listener(fs)
+        data = self.listener.process(x)
+        if data:
+            frame = struct.pack("<BdH", 2, t, Listener.RATE) + data
+            self.loop.call_soon_threadsafe(self._send_listen, frame)
+
+    def _send_listen(self, frame):
+        for c in list(self.clients):
+            if c.listen:
+                c.push(frame, droppable=True, limit=80)
 
     def _rows_in_loop(self, rows, t):
         slot = int(t // 15 * 15)

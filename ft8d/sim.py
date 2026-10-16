@@ -139,10 +139,11 @@ class SimWorld:
 class SimSource:
     """Stands in for Capture: serves the simulated band's audio and waterfall in real time."""
 
-    def __init__(self, world, on_rows, tx_slots):
+    def __init__(self, world, on_rows, tx_slots, on_audio=None):
         import threading
         self.world = world
         self.on_rows = on_rows
+        self.on_audio = on_audio
         self.tx_slots = tx_slots
         self.cache = {}
         self.lock = threading.Lock()
@@ -189,12 +190,16 @@ class SimSource:
                     rows = spec.feed(prev[last[1]:])
                     if rows:
                         self.on_rows(rows, t)
+                    if self.on_audio:
+                        self.on_audio(prev[last[1]:], t, FS)
             else:
                 start = last[1]
             x = self._slot(slot)
             rows = spec.feed(x[start:off])
             if rows:
                 self.on_rows(rows, t)
+            if self.on_audio:
+                self.on_audio(x[start:off], t, FS)
             last = (slot, off)
 
     def info(self):

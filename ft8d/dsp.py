@@ -129,3 +129,55 @@ def waterfall_bytes(row_db):
     floor = float(np.median(row_db))
     v = (row_db - floor) * 5.5 + 30.0
     return np.clip(v, 0, 255).astype(np.uint8)
+
+
+class Listener:
+    """Receiver audio for remote listening: DC blocked, decimated to 12 kHz,
+    slow AGC, 8-bit mu-law. Keeps filter state across chunks."""
+
+    RATE = 12000
+    MU = 255.0
+
+    def __init__(self, fs):
+        self.fs = fs
+        self.q = fs // self.RATE
+        self.h = _lowpass(fs, 5000.0, 121) if self.q > 1 else None
+        self.tail = np.zeros(0)
+        self.phase = 0
+        self.dc = None
+        self.gain = None
+
+    def _decimate(self, x):
+        if self.h is None:
+            return x
+        buf = np.concatenate((self.tail, x))
+        n = len(self.h)
+        if len(buf) < n:
+            self.tail = buf
+            return np.zeros(0)
+        y = np.convolve(buf, self.h, "valid")
+        out = y[self.phase::self.q]
+        self.phase = (self.phase - len(y)) % self.q
+        self.tail = buf[-(n - 1):]
+        return out
+
+    def process(self, x):
+        x = np.asarray(x, dtype=np.float64)
+        if not len(x):
+            return b""
+        m = float(x.mean())
+        self.dc = m if self.dc is None else 0.98 * self.dc + 0.02 * m
+        y = self._decimate(x - self.dc)
+        if not len(y):
+            return b""
+        rms = float(np.sqrt(np.mean(y * y)))
+        want = min(3000.0, max(1.0, 0.1 / max(rms, 1e-7)))
+        self.gain = want if self.gain is None else 0.95 * self.gain + 0.05 * want
+        y = np.clip(y * self.gain, -1.0, 1.0)
+        c = np.sign(y) * np.log1p(self.MU * np.abs(y)) / np.log1p(self.MU)
+        return np.round((c + 1.0) * 127.5).astype(np.uint8).tobytes()
+
+
+def mulaw_decode(b):
+    c = np.frombuffer(b, dtype=np.uint8) / 127.5 - 1.0
+    return np.sign(c) * np.expm1(np.abs(c) * np.log1p(Listener.MU)) / Listener.MU

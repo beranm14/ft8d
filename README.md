@@ -74,6 +74,11 @@ that the plain URL works. On Android, "Add to Home screen" gives you an app icon
 
 * **Header**: UTC clock, slot progress bar (blue = even, purple = odd, red = we are
   transmitting), TX state, connection dot. Tap the band to change it.
+* **Listen** (speaker button in the header): plays the receiver audio in the browser,
+  from anywhere. It is compressed to 8-bit μ-law at 12 kHz, about 12 kB/s (≈ 45 MB
+  per hour), with automatic volume, and is only sent while the button is on. jt9
+  still decodes the same messages from the listener's copy, so what you hear is what
+  the decoder hears.
 * **Waterfall**: live, 0–3000 Hz. The red line is the TX frequency and the dashed
   green line is the station you are working. Tap anywhere to pin the TX frequency
   there, or go back to automatic.
@@ -186,7 +191,7 @@ All `/api/*` endpoints need `Authorization: Bearer <token>` (or `?token=`):
 | | |
 |---|---|
 | `GET /api/state` | status, recent slots, activity |
-| `GET /api/ws` | WebSocket: `status`, `decodes`, `tx`, `event`, `qso_logged`, `heard_by`, binary waterfall rows |
+| `GET /api/ws` | WebSocket: `status`, `decodes`, `tx`, `event`, `qso_logged`, `heard_by`; binary waterfall rows (type 1) and, after `{"type":"listen","on":true}`, receiver audio (type 2) |
 | `GET /api/qsos?q=&limit=` · `DELETE /api/qsos/{id}` | the log |
 | `GET /api/log.adi` | ADIF export |
 | `GET /api/decodes?minutes=` · `/api/heard?minutes=` · `/api/stats?hours=` · `/api/events` · `/api/tx` | history |

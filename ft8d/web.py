@@ -20,9 +20,10 @@ class Client:
         self.ws = ws
         self.q = asyncio.Queue(maxsize=400)
         self.waterfall = True
+        self.listen = False
 
-    def push(self, data, droppable=False):
-        if droppable and self.q.qsize() > 40:
+    def push(self, data, droppable=False, limit=40):
+        if droppable and self.q.qsize() > limit:
             return
         try:
             self.q.put_nowait(data)
@@ -164,9 +165,13 @@ def make_app(engine):
                     continue
                 if m.get("type") == "waterfall":
                     c.waterfall = bool(m.get("on"))
+                elif m.get("type") == "listen":
+                    c.listen = bool(m.get("on"))
+                    engine.listen_count = sum(1 for x in engine.clients if x.listen)
         finally:
             wt.cancel()
             engine.clients.discard(c)
+            engine.listen_count = sum(1 for x in engine.clients if x.listen)
         return ws
 
     async def index(request):

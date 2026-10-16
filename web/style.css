@@ -70,6 +70,11 @@ input[type="number"] { width: 6.5em; }
 .pill.tx { background: var(--tx); border-color: var(--tx); color: #fff; animation: pulse 1s ease-in-out infinite alternate; }
 .pill.armed { color: var(--tx); border-color: var(--tx); }
 @keyframes pulse { from { opacity: 1; } to { opacity: .72; } }
+.listen { width: 32px; height: 32px; padding: 0; border-radius: 50%; display: inline-grid;
+  place-items: center; flex: none; color: var(--muted); }
+.listen .waves { opacity: .35; }
+.listen[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.listen[aria-pressed="true"] .waves { opacity: 1; }
 .conn { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); flex: none; }
 .conn.on { background: var(--good); }
 .conn.off { background: var(--tx); }

@@ -81,8 +81,14 @@ function connect(reset) {
   ws.onopen = () => {
     S.wsDelay = 1000; setConn("on");
     ws.send(JSON.stringify({ type: "waterfall", on: S.waterfall && !document.hidden }));
+    if (LS.on) ws.send(JSON.stringify({ type: "listen", on: true }));
   };
-  ws.onmessage = (ev) => (typeof ev.data === "string" ? onJson(JSON.parse(ev.data)) : onWaterfall(ev.data));
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === "string") return onJson(JSON.parse(ev.data));
+    const type = new DataView(ev.data).getUint8(0);
+    if (type === 1) onWaterfall(ev.data);
+    else if (type === 2) onAudio(ev.data);
+  };
   ws.onclose = async () => {
     S.ws = null; setConn("off");
     try { await api("/api/state"); } catch (e) { if (e.message === "unauthorized") return; }
@@ -264,6 +270,47 @@ function applyWaterfallPref() {
   $("#wf-wrap").classList.toggle("off", !S.waterfall);
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "waterfall", on: S.waterfall }));
 }
+
+/* ---------- listen ---------- */
+const LS = { on: false, ctx: null, out: null, next: 0 };
+const LN256 = Math.log(256);
+function onAudio(buf) {
+  if (!LS.on || !LS.ctx) return;
+  const rate = new DataView(buf).getUint16(9, true);
+  const u = new Uint8Array(buf, 11);
+  const f = new Float32Array(u.length);
+  for (let i = 0; i < u.length; i++) {
+    const c = u[i] / 127.5 - 1;
+    const m = Math.expm1(Math.abs(c) * LN256) / 255;
+    f[i] = c < 0 ? -m : m;
+  }
+  const b = LS.ctx.createBuffer(1, f.length, rate);
+  b.copyToChannel(f, 0);
+  const src = LS.ctx.createBufferSource();
+  src.buffer = b;
+  src.connect(LS.out);
+  const t = LS.ctx.currentTime;
+  if (LS.next < t + 0.05 || LS.next > t + 1.5) LS.next = t + 0.3;
+  src.start(LS.next);
+  LS.next += b.duration;
+}
+function setListen(on) {
+  if (on && !LS.ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return toast("This browser cannot play audio streams", true);
+    LS.ctx = new AC();
+    LS.out = LS.ctx.createGain();
+    LS.out.connect(LS.ctx.destination);
+  }
+  LS.on = on;
+  LS.next = 0;
+  const b = $("#listen");
+  b.setAttribute("aria-pressed", String(on));
+  b.title = on ? "Stop listening" : "Listen to the receiver (about 12 kB/s)";
+  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "listen", on }));
+  if (LS.ctx) (on ? LS.ctx.resume() : LS.ctx.suspend()).catch(() => toast("The browser blocked audio playback", true));
+}
+$("#listen").addEventListener("click", () => setListen(!LS.on));
 
 /* ---------- band activity ---------- */
 function passes(d) {

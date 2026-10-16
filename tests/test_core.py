@@ -368,5 +368,32 @@ class AdifImportTests(unittest.TestCase):
         self.assertEqual(p.text, "K1ABC PA9XYZ JO22")
 
 
+class ListenTests(unittest.TestCase):
+    def run_tone(self, fs, seconds=4.0, chunk=0.1):
+        from ft8d.dsp import Listener, mulaw_decode
+        lis = Listener(fs)
+        n = int(fs * chunk)
+        t = np.arange(int(fs * seconds)) / fs
+        x = 0.11 + 0.01 * np.sin(2 * np.pi * 1000 * t)
+        out = b"".join(lis.process(x[i:i + n]) for i in range(0, len(x), n))
+        return mulaw_decode(out)
+
+    def test_48k_capture_is_decimated_dc_free_and_clean(self):
+        y = self.run_tone(48000)
+        self.assertAlmostEqual(len(y), 4.0 * 12000, delta=200)
+        tail = y[len(y) // 2:]
+        self.assertLess(abs(tail.mean()), 0.01)
+        self.assertAlmostEqual(float(np.sqrt(np.mean(tail ** 2))), 0.1, delta=0.03)
+        spec = np.abs(np.fft.rfft(tail * np.hanning(len(tail)))) ** 2
+        f = np.fft.rfftfreq(len(tail), 1 / 12000)
+        self.assertAlmostEqual(f[np.argmax(spec)], 1000, delta=2)
+        near = spec[(f > 990) & (f < 1010)].sum()
+        self.assertGreater(near / spec.sum(), 0.97)
+
+    def test_12k_sim_passes_through(self):
+        y = self.run_tone(12000)
+        self.assertEqual(len(y), 4 * 12000)
+
+
 if __name__ == "__main__":
     unittest.main()

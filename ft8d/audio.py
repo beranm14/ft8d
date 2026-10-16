@@ -50,13 +50,14 @@ def arm_capture_switch(spec):
 
 
 class Capture:
-    def __init__(self, cfg, on_rows=None):
+    def __init__(self, cfg, on_rows=None, on_audio=None):
         a = cfg["audio"]
         self.backend = a["backend"]
         self.spec = a["input"]
         self.rate = int(a["rate"])
         self.switch = a.get("alsa_capture_switch", "")
         self.on_rows = on_rows or (lambda rows, t: None)
+        self.on_audio = on_audio
         self.ring = np.zeros(self.rate * RING_S, dtype=np.float32)
         self.total = 0
         self.anchors = deque()
@@ -189,6 +190,8 @@ class Capture:
                 rows = spec.feed(x)
                 if rows:
                     self.on_rows(rows, t)
+                if self.on_audio:
+                    self.on_audio(x, t, self.rate)
             try:
                 self.proc.kill()
                 self.proc.wait(timeout=2)
