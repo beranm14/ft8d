@@ -531,6 +531,33 @@ class SpaceWeatherTests(unittest.TestCase):
         self.assertEqual(muf_closed(None, c), set())
 
 
+class LogSortTests(unittest.TestCase):
+    def test_sorts(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = Store(os.path.join(d, "t.db"))
+            base = {"grid": "", "mode": "FT8", "my_call": "PA9XYZ", "my_grid": "JO22DB", "role": "answer",
+                    "auto": 1, "comment": "", "freq": 14_074_000, "end": 0, "rst_sent": "-10",
+                    "prefix": None, "cont": None}
+            for i, (call, band, dist, country, rcvd, mode) in enumerate([
+                    ("W1AW", "20m", 5900, "United States", "-12", "FT8"),
+                    ("JA1XYZ", "40m", 8900, "Japan", "+03", "FT8"),
+                    ("DL1ABC", "20m", 600, "Germany", "-20", "FT8"),
+                    ("G4ABC", "80m", None, None, "599", "CW")]):
+                st.add_qso({**base, "start": 1000 + i, "call": call, "band": band, "dist_km": dist,
+                            "country": country, "rst_rcvd": rcvd, "mode": mode})
+            calls = lambda sort: [q["call"] for q in st.qsos(sort=sort)]
+            self.assertEqual(calls("time"), ["G4ABC", "DL1ABC", "JA1XYZ", "W1AW"])
+            self.assertEqual(calls("time_asc"), ["W1AW", "JA1XYZ", "DL1ABC", "G4ABC"])
+            self.assertEqual(calls("dist"), ["JA1XYZ", "W1AW", "DL1ABC", "G4ABC"])
+            self.assertEqual(calls("dist_asc"), ["DL1ABC", "W1AW", "JA1XYZ", "G4ABC"])
+            self.assertEqual(calls("call"), ["DL1ABC", "G4ABC", "JA1XYZ", "W1AW"])
+            self.assertEqual(calls("country"), ["DL1ABC", "JA1XYZ", "W1AW", "G4ABC"])
+            self.assertEqual(calls("band"), ["G4ABC", "JA1XYZ", "DL1ABC", "W1AW"])
+            self.assertEqual(calls("report"), ["JA1XYZ", "W1AW", "DL1ABC", "G4ABC"])
+            self.assertEqual([q["call"] for q in st.qsos(q="20m", sort="dist")], ["W1AW", "DL1ABC"])
+            self.assertRaises(ValueError, st.qsos, sort="start; DROP TABLE qsos")
+
+
 class RecoveryTests(unittest.TestCase):
     def test_port_that_is_not_a_tty_is_a_radio_error(self):
         from ft8d.radio import QmxRadio, RadioError

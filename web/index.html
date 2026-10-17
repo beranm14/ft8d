@@ -117,6 +117,16 @@
   <section id="tab-log" class="tab">
     <div class="toolbar">
       <input id="log-q" type="search" placeholder="Search call, country, grid, band">
+      <select id="log-sort" aria-label="Sort the log">
+        <option value="time">Newest first</option>
+        <option value="time_asc">Oldest first</option>
+        <option value="dist">Farthest first</option>
+        <option value="dist_asc">Nearest first</option>
+        <option value="call">Callsign A–Z</option>
+        <option value="country">Country A–Z</option>
+        <option value="band">Band</option>
+        <option value="report">Best report received</option>
+      </select>
       <a id="adif" class="btn" href="#" download title="Download the QSOs made by this station">Export ADIF</a>
       <label class="btn" for="adif-file" title="Add QSOs from another logger so they count as worked before">Import ADIF</label>
       <input id="adif-file" type="file" accept=".adi,.adif,text/plain" multiple hidden>

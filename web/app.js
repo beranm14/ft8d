@@ -21,6 +21,7 @@ function load(k) { try { return localStorage.getItem(k); } catch (e) { return nu
   S.token = load("ft8d.token") || "";
   S.waterfall = load("ft8d.waterfall") !== "0";
   S.filter = load("ft8d.filter") || "all";
+  S.logSort = load("ft8d.logsort") || "time";
 })();
 
 async function api(path, opts = {}) {
@@ -535,10 +536,13 @@ function showTab(t) {
 /* ---------- log ---------- */
 let logT;
 $("#log-q").addEventListener("input", (e) => { S.logQ = e.target.value; clearTimeout(logT); logT = setTimeout(loadLog, 250); });
+if (![...$("#log-sort").options].some((o) => o.value === S.logSort)) S.logSort = "time";
+$("#log-sort").value = S.logSort;
+$("#log-sort").addEventListener("change", (e) => { S.logSort = e.target.value; store("ft8d.logsort", S.logSort); loadLog(); });
 async function loadLog() {
   $("#adif").href = `/api/log.adi${S.token ? "?token=" + encodeURIComponent(S.token) : ""}`;
   let j;
-  try { j = await api(`/api/qsos?limit=300&q=${encodeURIComponent(S.logQ)}`); } catch (e) { return; }
+  try { j = await api(`/api/qsos?limit=300&q=${encodeURIComponent(S.logQ)}&sort=${S.logSort}`); } catch (e) { return; }
   loadImports();
   const el = $("#log-list");
   if (!j.items.length) { el.innerHTML = `<p class="empty">${S.logQ ? "No match." : "No QSOs yet."}</p>`; return; }
@@ -547,7 +551,7 @@ async function loadLog() {
     const how = imp ? "imported" : q.auto ? "auto" : "manual";
     return `<div class="qrow">
       <div><span class="c">${esc(q.call)}</span> <span class="dim mono">${esc(q.grid || "")}</span>${imp ? ' <span class="badge wkd">IMPORTED</span>' : ""}</div>
-      <div class="r">${esc(q.band || "?")}${q.mode && q.mode !== "FT8" ? " " + esc(q.mode) : ""} · ${esc(q.rst_sent || "")}/${esc(q.rst_rcvd || "")}</div>
+      <div class="r">${S.logSort.startsWith("dist") && q.dist_km != null ? `<b>${km(q.dist_km)}</b> · ` : ""}${esc(q.band || "?")}${q.mode && q.mode !== "FT8" ? " " + esc(q.mode) : ""} · ${esc(q.rst_sent || "")}/${esc(q.rst_rcvd || "")}</div>
       <div class="d">${ymd(q.start)} ${hm(q.start)}Z · ${esc([q.country, km(q.dist_km), how].filter(Boolean).join(" · "))}</div>
       <div class="x"><button class="ghost" data-del="${q.id}" title="Delete from log">✕</button></div></div>`;
   }).join("");

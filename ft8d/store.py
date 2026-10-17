@@ -4,6 +4,8 @@ import json
 import sqlite3
 import time
 
+from .bands import FT8_DIAL
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decodes (
   id INTEGER PRIMARY KEY, slot INTEGER NOT NULL, band TEXT, dial INTEGER,
@@ -28,6 +30,20 @@ CREATE TABLE IF NOT EXISTS calls (
 CREATE TABLE IF NOT EXISTS settings (
   k TEXT PRIMARY KEY, v TEXT);
 """
+
+
+BAND_ORDER = "CASE band " + " ".join(f"WHEN '{b}' THEN {i}" for i, b in enumerate(FT8_DIAL)) + " END"
+QSO_SORTS = {
+    "time": "start DESC",
+    "time_asc": "start ASC",
+    "dist": "dist_km IS NULL, dist_km DESC, start DESC",
+    "dist_asc": "dist_km IS NULL, dist_km ASC, start DESC",
+    "call": "call ASC, start DESC",
+    "country": "country IS NULL, country ASC, call ASC",
+    "band": f"{BAND_ORDER} IS NULL, {BAND_ORDER}, start DESC",
+    "report": ("rst_rcvd IS NULL OR rst_rcvd = '' OR COALESCE(mode, 'FT8') NOT IN ('FT8', 'FT4'), "
+               "CAST(rst_rcvd AS INTEGER) DESC, start DESC"),
+}
 
 
 class Store:
@@ -149,14 +165,16 @@ class Store:
             self.db.execute("DELETE FROM tx WHERE slot < ?", (cutoff,))
 
     # ---- reads --------------------------------------------------------------------
-    def qsos(self, limit=200, offset=0, q=None):
+    def qsos(self, limit=200, offset=0, q=None, sort="time"):
+        if sort not in QSO_SORTS:
+            raise ValueError(f"sort must be one of: {', '.join(QSO_SORTS)}")
         sql = "SELECT * FROM qsos"
         args = []
         if q:
             sql += " WHERE call LIKE ? OR country LIKE ? OR grid LIKE ? OR band = ?"
             like = f"%{q.upper()}%"
             args = [like, f"%{q}%", like, q.lower()]
-        sql += " ORDER BY start DESC LIMIT ? OFFSET ?"
+        sql += f" ORDER BY {QSO_SORTS[sort]} LIMIT ? OFFSET ?"
         return [dict(r) for r in self.db.execute(sql, args + [limit, offset])]
 
     def qso_count(self):

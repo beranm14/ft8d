@@ -67,7 +67,8 @@ def make_app(engine):
 
     async def qsos(request):
         rows = engine.store.qsos(int(request.query.get("limit", 200)),
-                                 int(request.query.get("offset", 0)), request.query.get("q") or None)
+                                 int(request.query.get("offset", 0)), request.query.get("q") or None,
+                                 request.query.get("sort") or "time")
         return web.json_response({"total": engine.store.qso_count(), "items": rows})
 
     async def qso_delete(request):
