@@ -552,7 +552,7 @@ async function loadLog() {
     return `<div class="qrow">
       <div><span class="c">${esc(q.call)}</span> <span class="dim mono">${esc(q.grid || "")}</span>${imp ? ' <span class="badge wkd">IMPORTED</span>' : ""}</div>
       <div class="r">${S.logSort.startsWith("dist") && q.dist_km != null ? `<b>${km(q.dist_km)}</b> · ` : ""}${esc(q.band || "?")}${q.mode && q.mode !== "FT8" ? " " + esc(q.mode) : ""} · ${esc(q.rst_sent || "")}/${esc(q.rst_rcvd || "")}</div>
-      <div class="d">${ymd(q.start)} ${hm(q.start)}Z · ${esc([q.country, km(q.dist_km), how].filter(Boolean).join(" · "))}</div>
+      <div class="d">${ymd(q.start)} ${hm(q.start)}Z · ${esc([q.country, S.logSort.startsWith("dist") ? "" : km(q.dist_km), how].filter(Boolean).join(" · "))}</div>
       <div class="x"><button class="ghost" data-del="${q.id}" title="Delete from log">✕</button></div></div>`;
   }).join("");
 }
