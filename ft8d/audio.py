@@ -4,7 +4,9 @@ Capture runs continuously into a ring buffer whose samples are tied to wall-cloc
 time, so any 15 s slot can be cut out exactly on the UTC boundary. Playback writes a
 prepared FT8 waveform so that the signal starts 0.5 s into the slot."""
 
+import logging
 import os
+import re
 import select
 import subprocess
 import threading
@@ -16,21 +18,43 @@ import numpy as np
 from .dsp import Spectrum, resample_to_12k
 
 RING_S = 40
+log = logging.getLogger("ft8d.audio")
 
 
 def resolve_device(spec, kind):
-    """`match:<substring>` -> the first PulseAudio/PipeWire source/sink containing it."""
-    if not spec or not spec.startswith("match:"):
-        return spec
-    sub = spec[6:]
+    """`match:<substring>` -> the first PulseAudio/PipeWire source/sink containing it; an
+    exact name -> itself while that device exists. None when there is no such device."""
+    if not spec:
+        return None
     try:
         out = subprocess.run(["pactl", "list", "short", kind + "s"], capture_output=True,
                              text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
-    for line in out.splitlines():
+    names = [cols[1] for cols in (line.split("\t") for line in out.splitlines()) if len(cols) > 1]
+    if not spec.startswith("match:"):
+        return spec if spec in names else None
+    return next((n for n in names if spec[6:] in n and not n.endswith(".monitor")), None)
+
+
+def stream_source(pid):
+    """Name of the PulseAudio/PipeWire source that process `pid` is recording from, or None."""
+    env = {**os.environ, "LC_ALL": "C"}
+    try:
+        outs = subprocess.run(["pactl", "list", "source-outputs"], capture_output=True,
+                              text=True, timeout=5, env=env).stdout
+        srcs = subprocess.run(["pactl", "list", "short", "sources"], capture_output=True,
+                              text=True, timeout=5, env=env).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    idx = None
+    for block in outs.split("Source Output #")[1:]:
+        if f'application.process.id = "{pid}"' in block:
+            m = re.search(r"^\s*Source: (\d+)", block, re.M)
+            idx = m.group(1) if m else None
+    for line in srcs.splitlines():
         cols = line.split("\t")
-        if len(cols) > 1 and sub in cols[1] and not cols[1].endswith(".monitor"):
+        if idx is not None and len(cols) > 1 and cols[0] == idx:
             return cols[1]
     return None
 
@@ -144,7 +168,8 @@ class Capture:
             return ["arecord", "-q", "-D", dev, "-c", "1", "-r", str(self.rate), "-f", "FLOAT_LE",
                     "-t", "raw", "--buffer-time=100000"]
         return ["parecord", f"--device={dev}", f"--rate={self.rate}", "--channels=1",
-                "--format=float32le", "--raw", "--latency-msec=20"]
+                "--format=float32le", "--raw", "--latency-msec=20",
+                "--property=node.dont-reconnect=true"]
 
     def start(self):
         self.thread = threading.Thread(target=self._run, name="capture", daemon=True)
@@ -177,7 +202,7 @@ class Capture:
             spec = Spectrum(self.rate)
             fd = self.proc.stdout.fileno()
             rem = b""
-            last_arm = time.time()
+            last_arm = last_where = time.time()
             while not self.stop_evt.is_set():
                 r, _, _ = select.select([fd], [], [], 3.0)
                 if not r:
@@ -205,6 +230,13 @@ class Capture:
                         if t - last_arm > 10:
                             arm_capture_switch(self.switch)
                             last_arm = t
+                if self.backend == "pulse" and t - last_where > 10:
+                    last_where = t
+                    src = stream_source(self.proc.pid)
+                    if src and src != dev:
+                        self.ok, self.error = False, f"capture was moved to {src}; reconnecting"
+                        log.warning("capture was moved from %s to %s; reconnecting", dev, src)
+                        break
                 rows = spec.feed(x)
                 if rows:
                     self.on_rows(rows, t)
@@ -250,7 +282,8 @@ class Player:
             return ["aplay", "-q", "-D", dev, "-c", "1", "-r", str(self.rate), "-f", "FLOAT_LE",
                     "-t", "raw", "--buffer-time=100000"]
         return ["pacat", "--playback", f"--device={dev}", f"--rate={self.rate}", "--channels=1",
-                "--format=float32le", "--raw", "--latency-msec=60"]
+                "--format=float32le", "--raw", "--latency-msec=60",
+                "--property=node.dont-reconnect=true"]
 
     def play(self, wave, start_at, stop_evt, plan=None):
         """Blocking. Returns when the audio has been played (or stopped)."""

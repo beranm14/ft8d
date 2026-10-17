@@ -247,6 +247,11 @@ and consider `operator_timeout_min`. Check what your licence allows.
   waveform is 0.95 FS.
 * **DC offset**: the QMX audio has a large DC bias. Every slot is DC-removed and
   level-normalised before quantising for jt9.
+* **Unplugged or re-enumerated radio**: PipeWire/PulseAudio would quietly move a stream
+  whose device vanished to the default one, i.e. the laptop's microphone or speakers.
+  ft8d opens its streams with `node.dont-reconnect` and checks every 10 s which device
+  the capture is really on, so it waits for the radio instead, re-opens the CAT port
+  and sets the RX gain again. TX stays disarmed after a radio drop until you arm it.
 * The audio and serial devices are found by name (`match:QRP_Labs`,
   `/dev/serial/by-id/*QRP_Labs*`), so PipeWire's `.3`-suffix renames after a replug
   don't matter.

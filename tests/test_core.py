@@ -531,6 +531,70 @@ class SpaceWeatherTests(unittest.TestCase):
         self.assertEqual(muf_closed(None, c), set())
 
 
+class RecoveryTests(unittest.TestCase):
+    def test_port_that_is_not_a_tty_is_a_radio_error(self):
+        from ft8d.radio import QmxRadio, RadioError
+        cfg = config.load()
+        cfg["radio"]["port"] = "/dev/null"
+        r = QmxRadio(cfg)
+        self.assertRaises(RadioError, r.open)
+        self.assertIsNone(r.fd)
+
+    def test_crashed_loop_is_restarted_and_reported(self):
+        import ft8d.engine as eng
+        with tempfile.TemporaryDirectory() as d:
+            cfg = config.load()
+            cfg["server"]["data_dir"] = d
+            cfg["radio"]["backend"] = cfg["audio"]["backend"] = "sim"
+            e = eng.Engine(cfg)
+            runs = []
+
+            async def flaky_loop():
+                runs.append(1)
+                if len(runs) < 3:
+                    import termios
+                    raise termios.error(5, "Input/output error")
+
+            old, eng.RESTART_S = eng.RESTART_S, 0
+            try:
+                asyncio.run(e._supervise(flaky_loop))
+            finally:
+                eng.RESTART_S = old
+            self.assertEqual(len(runs), 3)
+            errs = [x["text"] for x in e.events if x["level"] == "error"]
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("flaky_loop", errs[0])
+
+    def pactl(self, outputs):
+        from unittest import mock
+        def run(args, **kw):
+            return mock.Mock(stdout=outputs[" ".join(args[1:])])
+        return mock.patch("ft8d.audio.subprocess.run", side_effect=run)
+
+    def test_missing_device_never_resolves_to_another(self):
+        from ft8d.audio import resolve_device
+        sources = ("60\talsa_output.laptop.monitor\tPipeWire\n62\talsa_input.laptop_mic\tPipeWire\n"
+                   "70\talsa_input.usb-QRP_Labs_QDX_Transceiver-02.analog-stereo\tPipeWire\n")
+        with self.pactl({"list short sources": sources}):
+            self.assertEqual(resolve_device("match:QRP_Labs", "source"),
+                             "alsa_input.usb-QRP_Labs_QDX_Transceiver-02.analog-stereo")
+            self.assertEqual(resolve_device("alsa_input.laptop_mic", "source"), "alsa_input.laptop_mic")
+            self.assertIsNone(resolve_device("match:QMX", "source"))
+            self.assertIsNone(resolve_device("alsa_input.usb-gone", "source"))
+            self.assertIsNone(resolve_device("match:alsa_output.laptop", "source"))
+
+    def test_stream_source_finds_where_our_stream_went(self):
+        from ft8d.audio import stream_source
+        outs = ('Source Output #5\n\tDriver: PipeWire\n\tSource: 62\n\tProperties:\n'
+                '\t\tapplication.process.id = "4242"\n'
+                'Source Output #6\n\tSource: 70\n\tProperties:\n\t\tapplication.process.id = "99"\n')
+        sources = "62\talsa_input.laptop_mic\tPipeWire\n70\talsa_input.usb-QRP_Labs_QDX\tPipeWire\n"
+        with self.pactl({"list source-outputs": outs, "list short sources": sources}):
+            self.assertEqual(stream_source(4242), "alsa_input.laptop_mic")
+            self.assertEqual(stream_source(99), "alsa_input.usb-QRP_Labs_QDX")
+            self.assertIsNone(stream_source(1))
+
+
 class FreqPickerTests(unittest.TestCase):
     def test_avoids_signals_and_low_edge(self):
         fp = FreqPicker()

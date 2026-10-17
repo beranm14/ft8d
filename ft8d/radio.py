@@ -147,14 +147,18 @@ class QmxRadio(Radio):
                 fcntl.ioctl(fd, termios.TIOCEXCL)
             except OSError:
                 pass
-            attrs = termios.tcgetattr(fd)
-            cc = list(attrs[6])
-            cc[termios.VMIN] = 0
-            cc[termios.VTIME] = 0
-            termios.tcsetattr(fd, termios.TCSANOW,
-                              [0, 0, termios.CS8 | termios.CREAD | termios.CLOCAL, 0,
-                               attrs[4], attrs[5], cc])
-            termios.tcflush(fd, termios.TCIOFLUSH)
+            try:
+                attrs = termios.tcgetattr(fd)
+                cc = list(attrs[6])
+                cc[termios.VMIN] = 0
+                cc[termios.VTIME] = 0
+                termios.tcsetattr(fd, termios.TCSANOW,
+                                  [0, 0, termios.CS8 | termios.CREAD | termios.CLOCAL, 0,
+                                   attrs[4], attrs[5], cc])
+                termios.tcflush(fd, termios.TCIOFLUSH)
+            except (OSError, termios.error) as e:
+                os.close(fd)
+                raise RadioError(f"cannot set up {port}: {e}") from None
             self.fd = fd
             r = self._ask("FA;")
             if not r.startswith("FA"):
@@ -236,7 +240,11 @@ class QmxRadio(Radio):
             raise RadioError(f"CAT write failed: {e}") from None
 
     def _ask(self, cmd, timeout=1.0):
-        termios.tcflush(self.fd, termios.TCIFLUSH)
+        try:
+            termios.tcflush(self.fd, termios.TCIFLUSH)
+        except (OSError, termios.error, TypeError) as e:
+            self._close()
+            raise RadioError(f"CAT port gone: {e}") from None
         self._send(cmd)
         buf = b""
         deadline = time.monotonic() + timeout

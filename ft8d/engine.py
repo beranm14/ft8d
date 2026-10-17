@@ -27,6 +27,7 @@ from .store import Store
 
 log = logging.getLogger("ft8d")
 MAX_LATE_S = 1.5
+RESTART_S = 5
 
 
 MUF_REOPEN_MHZ = 0.5
@@ -923,12 +924,29 @@ class Engine:
             from .pskreporter import Uploader
             self.psk = Uploader(self.me, self.grid, self.cfg["pskreporter"].get("antenna", ""))
             asyncio.create_task(self.psk.run())
-        tasks = [self.slot_loop(), self.radio_loop(), self.housekeeping(), self.hop_loop()]
+        tasks = [self.slot_loop, self.radio_loop, self.housekeeping, self.hop_loop]
         if self.cfg["pskreporter"].get("heard_lookup") and self.world is None:
-            tasks.append(self.heard_loop())
+            tasks.append(self.heard_loop)
         if self.cfg["spacewx"].get("enabled") and self.world is None:
-            tasks.append(self.wx_loop())
-        self.tasks = [asyncio.create_task(t) for t in tasks]
+            tasks.append(self.wx_loop)
+        self.tasks = [asyncio.create_task(self._supervise(t)) for t in tasks]
+
+    async def _supervise(self, make):
+        """Keep a background loop alive: an unexpected error is reported and the loop restarted."""
+        last = None
+        while True:
+            try:
+                await make()
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.exception("%s crashed", make.__name__)
+                text = f"Internal error in {make.__name__}, restarting it: {e!r}"
+                if text != last:
+                    self.event("error", text)
+                    last = text
+                await asyncio.sleep(RESTART_S)
 
     async def stop(self):
         for t in getattr(self, "tasks", []):
