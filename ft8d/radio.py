@@ -293,7 +293,13 @@ class QmxRadio(Radio):
 
     def _assert_setup(self):
         vfos = {"0": "VFO A", "1": "VFO B", "2": "memory"}
-        notes = [self._put(c, "0", "RX" if c == "FR" else "TX", vfos) for c in self.vfo_cmds]
+        before = {c: self._vfo_of(c) for c in self.vfo_cmds}
+        notes = []
+        for c, was in before.items():
+            label = "RX" if c == "FR" else "TX"
+            self._put(c, "0", label, vfos)
+            if was not in (None, "0"):
+                notes.append(f"{label} {vfos.get(was, was)} → VFO A")
         if self.model == "QMX":
             notes.append(self._put("MD", "6", "mode", {"1": "LSB", "2": "USB", "3": "CW",
                                                        "4": "FM", "5": "AM", "6": "DIGI",

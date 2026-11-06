@@ -31,8 +31,10 @@ class FakeQmx:
             self.fa = int(cmd[2:])
         elif cmd in ("FR", "FT") and self.vfo_cmds:
             return f"{cmd}{getattr(self, cmd.lower())};"
-        elif cmd[:2] in ("FR", "FT") and self.vfo_cmds:
-            setattr(self, cmd[:2].lower(), cmd[2:])
+        elif cmd.startswith("FR") and self.vfo_cmds:
+            self.fr = self.ft = cmd[2:]     # like the real QMX: FR moves TX along with RX
+        elif cmd.startswith("FT") and self.vfo_cmds:
+            self.ft = cmd[2:]
         elif cmd == "MD":
             return f"MD{self.md};"
         elif cmd.startswith("MD"):

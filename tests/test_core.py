@@ -341,6 +341,15 @@ class QmxCatTests(unittest.TestCase):
         self.assertEqual(r.assert_setup(), [])
         r.close()
 
+    def test_assert_setup_ends_split_tx_on_vfo_b(self):
+        from tests.fake_qmx import FakeQmx
+        fake = FakeQmx(sideband="0")
+        fake.ft = "1"
+        r = self._open(fake)
+        self.assertEqual(r.assert_setup(), ["TX VFO B → VFO A"])
+        self.assertEqual((fake.fr, fake.ft), ("0", "0"))
+        r.close()
+
     def test_tune_moves_radio_off_vfo_b(self):
         from tests.fake_qmx import FakeQmx
         fake = FakeQmx(sideband="0", vfo="1")
