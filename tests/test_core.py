@@ -321,6 +321,45 @@ class QmxCatTests(unittest.TestCase):
         r.close()
 
 
+    def _open(self, fake):
+        from ft8d.radio import QmxRadio
+        cfg = config.load()
+        cfg["radio"]["port"] = fake.path
+        r = QmxRadio(cfg)
+        r.open()
+        return r
+
+    def test_assert_setup_puts_back_vfo_mode_and_sideband(self):
+        from tests.fake_qmx import FakeQmx
+        fake = FakeQmx(sideband="1", vfo="1")
+        fake.md = "2"
+        r = self._open(fake)
+        fixed = r.assert_setup()
+        self.assertEqual((fake.fr, fake.ft, fake.md, fake.q1), ("0", "0", "6", "0"))
+        self.assertEqual(fixed, ["RX VFO B → VFO A", "TX VFO B → VFO A",
+                                 "mode USB → DIGI", "sideband LSB → USB"])
+        self.assertEqual(r.assert_setup(), [])
+        r.close()
+
+    def test_tune_moves_radio_off_vfo_b(self):
+        from tests.fake_qmx import FakeQmx
+        fake = FakeQmx(sideband="0", vfo="1")
+        r = self._open(fake)
+        r.set_dial(14_074_000)
+        self.assertEqual((fake.fr, fake.ft, fake.fa), ("0", "0", 14_074_000))
+        r.close()
+
+    def test_vfo_left_alone_when_radio_does_not_answer_fr_ft(self):
+        from tests.fake_qmx import FakeQmx
+        fake = FakeQmx(model="QDX", vfo_cmds=False)
+        r = self._open(fake)
+        self.assertEqual(r.vfo_cmds, ())
+        self.assertEqual(r.assert_setup(), [])
+        r.set_dial(14_074_000)
+        self.assertFalse([c for c in fake.log if c[:2] in ("FR", "FT") and len(c) > 2], fake.log)
+        self.assertFalse([c for c in fake.log if c.startswith(("MD", "Q"))], fake.log)
+        r.close()
+
     def test_qdx_gain_is_ag_and_no_meter(self):
         from ft8d.radio import QmxRadio, RadioError
         from tests.fake_qmx import FakeQmx

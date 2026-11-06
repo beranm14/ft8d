@@ -51,6 +51,10 @@ class Radio:
         """True/False if the radio can tell whether it is transmitting, else None."""
         return None
 
+    def assert_setup(self):
+        """Put back the radio settings ft8d depends on; returns what had to be changed."""
+        return []
+
     def get_gain(self):
         return self.gain_db
 
@@ -110,7 +114,9 @@ class QmxRadio(Radio):
       * QMX only: the sideband (Q1) is invisible to Kenwood CAT and can be left at LSB
         by a band change, which makes the receiver deaf to FT8 - so it is asserted to
         USB (Q10) after every frequency change, with DATA mode (MD6). The QDX's
-        Q-parameters mean other things, so nothing beyond FA/TX/RX/AG is sent to it;
+        Q-parameters mean other things, so nothing beyond FA/FR/FT/TX/RX/AG is sent to it;
+      * receive and transmit both stay on VFO A (FR0, FT0), the only VFO ft8d tunes;
+        FR/FT are read first, and never set on a radio that does not answer them;
       * receive gain is per band and lasts until the radio is power-cycled: AG on the
         QDX (where "AG0;" is a set, not the Kenwood read), RG on the QMX (whose AG is
         the headphone volume);
@@ -125,6 +131,7 @@ class QmxRadio(Radio):
         self.fd = None
         self.model = None
         self.firmware = None
+        self.vfo_cmds = ()
 
     def _find_port(self):
         if self.port and self.port != "auto":
@@ -170,6 +177,7 @@ class QmxRadio(Radio):
             self.firmware = vn[2:-1] if vn.startswith("VN") else None
             self.model = "QMX" if "QMX" in vn else "QDX" if vn.startswith("VN") else "unknown"
             self.has_meter = self.model == "QMX"
+            self.vfo_cmds = tuple(c for c in ("FR", "FT") if self._vfo_of(c) is not None)
             self.connected = True
             self.error = None
             self._read_gain()
@@ -264,11 +272,48 @@ class QmxRadio(Radio):
                 time.sleep(0.01)
         return buf.replace(b"\0", b"").decode(errors="replace").strip()
 
+    def _vfo_of(self, cmd):
+        r = self._ask(cmd + ";")
+        return r[2] if len(r) == 4 and r.startswith(cmd) and r[2].isdigit() and r[3] == ";" else None
+
+    def _put(self, cmd, want, label, names):
+        """Read cmd, set it to want if it differs, verify. Returns a change note or None."""
+        r = self._ask(cmd + ";")
+        if r == f"{cmd}{want};":
+            return None
+        if not (r.startswith(cmd) and r.endswith(";")):
+            return None
+        self._send(f"{cmd}{want};")
+        time.sleep(0.1)
+        got = self._ask(cmd + ";")
+        if got != f"{cmd}{want};":
+            raise RadioError(f"{label} stuck at {got!r}, wanted {cmd}{want}")
+        old = r[len(cmd):-1]
+        return f"{label} {names.get(old, old)} → {names.get(want, want)}"
+
+    def _assert_setup(self):
+        vfos = {"0": "VFO A", "1": "VFO B", "2": "memory"}
+        notes = [self._put(c, "0", "RX" if c == "FR" else "TX", vfos) for c in self.vfo_cmds]
+        if self.model == "QMX":
+            notes.append(self._put("MD", "6", "mode", {"1": "LSB", "2": "USB", "3": "CW",
+                                                       "4": "FM", "5": "AM", "6": "DIGI",
+                                                       "7": "CW-R", "9": "DIGI-R"}))
+            notes.append(self._put("Q1", "0", "sideband", {"0": "USB", "1": "LSB"}))
+        return [n for n in notes if n]
+
+    def assert_setup(self):
+        with self.lock:
+            if self.fd is None:
+                raise RadioError("not connected")
+            return self._assert_setup()
+
     def set_dial(self, hz):
         with self.lock:
             if self.fd is None:
                 raise RadioError("not connected")
             qmx = self.model == "QMX"
+            for c in self.vfo_cmds:
+                self._put(c, "0", "RX" if c == "FR" else "TX", {})
             if qmx:
                 self._send("MD6;")
             self._send(f"FA{int(hz):011d};")

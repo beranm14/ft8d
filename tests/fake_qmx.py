@@ -6,7 +6,7 @@ import threading
 
 
 class FakeQmx:
-    def __init__(self, sideband="1", model="QMX"):
+    def __init__(self, sideband="1", model="QMX", vfo="0", vfo_cmds=True):
         self.model = model
         self.master, slave = pty.openpty()
         self.path = os.ttyname(slave)
@@ -14,6 +14,8 @@ class FakeQmx:
         self.fa = 7_074_000
         self.md = "6"
         self.q1 = sideband          # starts on LSB to exercise the Q10 assertion
+        self.fr = self.ft = vfo     # "1" = VFO B, as a front-panel A/B press leaves it
+        self.vfo_cmds = vfo_cmds
         self.tx = False
         self.ag = 54                # QDX: receive gain; QMX: headphone volume
         self.rg = 60                # QMX: receive gain
@@ -27,6 +29,10 @@ class FakeQmx:
             return f"FA{self.fa:011d};"
         if cmd.startswith("FA"):
             self.fa = int(cmd[2:])
+        elif cmd in ("FR", "FT") and self.vfo_cmds:
+            return f"{cmd}{getattr(self, cmd.lower())};"
+        elif cmd[:2] in ("FR", "FT") and self.vfo_cmds:
+            setattr(self, cmd[:2].lower(), cmd[2:])
         elif cmd == "MD":
             return f"MD{self.md};"
         elif cmd.startswith("MD"):

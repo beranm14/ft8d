@@ -685,12 +685,18 @@ class Engine:
             self.push_status()
 
     # ---- background tasks ------------------------------------------------------------------------
+    async def _assert_radio_setup(self):
+        fixed = await asyncio.to_thread(self.radio.assert_setup)
+        if fixed:
+            self.event("warn", "Radio settings put back for FT8: " + ", ".join(fixed))
+
     async def radio_loop(self):
         while True:
             if not self.radio.connected:
                 try:
                     await asyncio.to_thread(self.radio.open)
                     self.event("good", f"Radio connected ({self.radio.name})")
+                    await self._assert_radio_setup()
                     if self.radio.name != "none":
                         await asyncio.to_thread(self.radio.set_dial, self.dial)
                     self.radio.dial = self.dial
@@ -707,6 +713,7 @@ class Engine:
             if self.tx_now or self.pending or self.radio.name in ("none", "sim"):
                 continue
             try:
+                await self._assert_radio_setup()
                 hz = await asyncio.to_thread(self.radio.get_dial)
                 if self.radio.gain_range:
                     await asyncio.to_thread(self.radio.get_gain)
