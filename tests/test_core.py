@@ -791,17 +791,23 @@ QSL_ADIF = """ham-qsl confirmations <EOH>
 """
 
 
+def _qsl_store():
+    """A store with four QSOs: G0RVY 40m, M7CYY/P 40m, M7CYY 20m and K1ABC 20m."""
+    store = Store(os.path.join(tempfile.mkdtemp(), "t.db"))
+    ts = lambda s: adif._ts(s[:8], s[8:])
+    for call, start, band in (("G0RVY", "20261029182730", "40m"), ("M7CYY/P", "20261029140630", "40m"),
+                              ("M7CYY", "20261029140630", "20m"), ("K1ABC", "20261029120000", "20m")):
+        store.add_qso({"start": ts(start), "end": ts(start) + 60, "call": call, "grid": None,
+                       "band": band, "freq": None, "mode": "FT8", "rst_sent": "-10",
+                       "rst_rcvd": "-12", "my_call": "OK3MB", "my_grid": "JO70CB",
+                       "country": None, "prefix": None, "cont": None, "dist_km": None,
+                       "role": None, "auto": 1, "comment": None})
+    return store
+
+
 class QslTests(unittest.TestCase):
     def setUp(self):
-        self.store = Store(os.path.join(tempfile.mkdtemp(), "t.db"))
-        ts = lambda s: adif._ts(s[:8], s[8:])
-        for call, start, band in (("G0RVY", "20261029182730", "40m"), ("M7CYY/P", "20261029140630", "40m"),
-                                  ("M7CYY", "20261029140630", "20m"), ("K1ABC", "20261029120000", "20m")):
-            self.store.add_qso({"start": ts(start), "end": ts(start) + 60, "call": call, "grid": None,
-                                "band": band, "freq": None, "mode": "FT8", "rst_sent": "-10",
-                                "rst_rcvd": "-12", "my_call": "OK3MB", "my_grid": "JO70CB",
-                                "country": None, "prefix": None, "cont": None, "dist_km": None,
-                                "role": None, "auto": 1, "comment": None})
+        self.store = _qsl_store()
 
     def rows(self, text=QSL_ADIF, every=False):
         return [c for c in (adif.to_qsl(r, every) for r in adif.parse(text)) if c]
@@ -851,3 +857,45 @@ class QslTests(unittest.TestCase):
         # a round trip through our own export is read back as the same confirmations
         again = [c for c in (adif.to_qsl(r) for r in adif.parse(text)) if c]
         self.assertEqual(sorted(c["call"] for c in again), ["G0RVY", "M7CYY/P"])
+
+
+class QslApiTests(unittest.TestCase):
+    """The QSL endpoints through aiohttp, with a stand-in engine."""
+
+    def test_import_list_export_delete(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from ft8d.web import make_app
+
+        self.store = _qsl_store()
+
+        class E:
+            cfg = {"server": {"token": "t0k"}}
+            clients, events = [], []
+            me = "OK3MB"
+            def __init__(s, st): s.store = st
+            def event(s, level, text): s.events.append(text)
+            def push_status(s): pass
+        eng = E(self.store)
+
+        async def go():
+            async with TestClient(TestServer(make_app(eng))) as c:
+                r = await c.post("/api/import/qsl", data=QSL_ADIF)
+                self.assertEqual(r.status, 401)
+                h = {"Authorization": "Bearer t0k"}
+                r = await c.post("/api/import/qsl?name=q.adi", data=QSL_ADIF, headers=h)
+                j = await r.json()
+                self.assertEqual(j["files"][0]["added"], 3)
+                self.assertEqual(j["files"][0]["matched"], 2)
+                self.assertEqual(j["summary"]["confirmed"], 2)
+                j = await (await c.get("/api/qsos?sort=qsl", headers=h)).json()
+                self.assertEqual(j["items"][0]["qsl"][0]["via"], "direct mail")
+                text = await (await c.get("/api/log.adi?all=1", headers=h)).text()
+                self.assertIn("<QSL_RCVD:1>Y", text)
+                r = await c.post("/api/import/qsl?name=x.adi", data="<EOH>", headers=h)
+                self.assertEqual((await r.json())["files"][0]["confirmations"], 0)
+                j = await (await c.delete("/api/qsl", headers=h)).json()
+                self.assertEqual(j["removed"], 3)
+                j = await (await c.get("/api/qsl", headers=h)).json()
+                self.assertEqual(j["cards"], 0)
+                self.assertTrue(any("QSL import q.adi" in e for e in eng.events))
+        asyncio.run(go())
