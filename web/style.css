@@ -193,6 +193,7 @@ main { padding: 10px 16px 40px; }
 .badge.dxcc { background: var(--gold); color: #000; }
 .badge.band { border: 1px solid var(--gold); color: var(--gold); }
 .badge.wkd { border: 1px solid var(--line); color: var(--muted); }
+.badge.qsl { border: 1px solid var(--good); color: var(--good); cursor: help; }
 .snr-hi { color: var(--good); } .snr-mid { color: var(--text); } .snr-lo { color: var(--muted); }
 
 /* log */

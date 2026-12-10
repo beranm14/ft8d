@@ -779,3 +779,75 @@ class BenchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+QSL_ADIF = """ham-qsl confirmations <EOH>
+<CALL:5>G0RVY <QSO_DATE:8>20261029 <TIME_ON:4>1828 <BAND:3>40m <MODE:3>FT8
+<QSL_RCVD:1>Y <QSLRDATE:8>20261102 <QSL_RCVD_VIA:1>E <QSLMSG:11>direct mail <EOR>
+<CALL:5>M7CYY <QSO_DATE:8>20261029 <TIME_ON:6>140800 <BAND:3>40m <MODE:3>FT8
+<EQSL_QSL_RCVD:1>Y <EQSL_QSLRDATE:8>20261029 <EOR>
+<CALL:5>G4BTY <QSO_DATE:8>20261209 <TIME_ON:4>1156 <BAND:3>20m <MODE:3>FT8 <QSL_RCVD:1>Y <EOR>
+<CALL:5>K1ABC <QSO_DATE:8>20261029 <TIME_ON:4>1200 <BAND:3>20m <QSL_RCVD:1>N <EOR>
+"""
+
+
+class QslTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Store(os.path.join(tempfile.mkdtemp(), "t.db"))
+        ts = lambda s: adif._ts(s[:8], s[8:])
+        for call, start, band in (("G0RVY", "20261029182730", "40m"), ("M7CYY/P", "20261029140630", "40m"),
+                                  ("M7CYY", "20261029140630", "20m"), ("K1ABC", "20261029120000", "20m")):
+            self.store.add_qso({"start": ts(start), "end": ts(start) + 60, "call": call, "grid": None,
+                                "band": band, "freq": None, "mode": "FT8", "rst_sent": "-10",
+                                "rst_rcvd": "-12", "my_call": "OK3MB", "my_grid": "JO70CB",
+                                "country": None, "prefix": None, "cont": None, "dist_km": None,
+                                "role": None, "auto": 1, "comment": None})
+
+    def rows(self, text=QSL_ADIF, every=False):
+        return [c for c in (adif.to_qsl(r, every) for r in adif.parse(text)) if c]
+
+    def test_parse_only_confirmations(self):
+        rows = self.rows()
+        self.assertEqual([(r["call"], r["via"], r["rcvd"]) for r in rows],
+                         [("G0RVY", "direct mail", "20261102"), ("M7CYY", "eQSL", "20261029"),
+                          ("G4BTY", "QSL", None)])
+        self.assertEqual(len(self.rows(every=True)), 4)
+
+    def test_match_by_home_call_band_and_time(self):
+        self.assertEqual(self.store.add_qsls(self.rows(), "q.adi"), (3, 0, 2))
+        self.assertEqual(self.store.add_qsls(self.rows(), "q.adi"), (0, 3, 0))
+        log = {(q["call"], q["band"]): q["qsl"] for q in self.store.qsos(sort="qsl")}
+        self.assertEqual(log[("G0RVY", "40m")], [{"via": "direct mail", "rcvd": "20261102"}])
+        self.assertEqual(log[("M7CYY/P", "40m")], [{"via": "eQSL", "rcvd": "20261029"}])
+        self.assertEqual(log[("M7CYY", "20m")], [])  # wrong band
+        self.assertEqual(log[("K1ABC", "20m")], [])
+        self.assertEqual([q["call"] for q in self.store.qsos(sort="qsl")][:2], ["G0RVY", "M7CYY/P"])
+        s = self.store.qsl_summary()
+        self.assertEqual((s["cards"], s["confirmed"], s["unmatched_count"]), (3, 2, 1))
+        self.assertEqual(s["unmatched"][0]["call"], "G4BTY")
+        self.assertEqual(self.store.stats(0)["qso_totals"]["confirmed"], 2)
+
+    def test_qsl_survives_reimport_and_links_late_qso(self):
+        self.store.add_qsls(self.rows(), "q.adi")
+        late = "<CALL:5>G4BTY <QSO_DATE:8>20261209 <TIME_ON:4>1155 <BAND:3>20m <MODE:3>FT8 <EOR>"
+        rows = [q for q in (adif.to_qso(r, Cty()) for r in adif.parse(late)) if q]
+        self.store.import_qsos(rows, "import:late.adi")
+        self.assertEqual(self.store.qsl_summary()["unmatched_count"], 0)
+        self.store.delete_imported()
+        self.assertEqual(self.store.qsl_summary()["unmatched_count"], 1)
+        g = [q for q in self.store.qsos() if q["call"] == "G0RVY"][0]
+        self.store.delete_qso(g["id"])
+        self.assertEqual(self.store.qsl_summary()["unmatched_count"], 2)
+
+    def test_export_carries_qsl_fields(self):
+        self.store.add_qsls(self.rows(), "q.adi")
+        text = adif.export(self.store.all_qsos())
+        recs = {r["CALL"]: r for r in adif.parse(text)}
+        self.assertEqual((recs["G0RVY"]["QSL_RCVD"], recs["G0RVY"]["QSLRDATE"], recs["G0RVY"]["QSL_RCVD_VIA"]),
+                         ("Y", "20261102", "E"))
+        self.assertEqual(recs["M7CYY/P"]["EQSL_QSL_RCVD"], "Y")
+        self.assertNotIn("QSL_RCVD", recs["M7CYY/P"])
+        self.assertNotIn("QSL_RCVD", recs["K1ABC"])
+        # a round trip through our own export is read back as the same confirmations
+        again = [c for c in (adif.to_qsl(r) for r in adif.parse(text)) if c]
+        self.assertEqual(sorted(c["call"] for c in again), ["G0RVY", "M7CYY/P"])

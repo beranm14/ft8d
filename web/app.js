@@ -544,18 +544,56 @@ async function loadLog() {
   let j;
   try { j = await api(`/api/qsos?limit=300&q=${encodeURIComponent(S.logQ)}&sort=${S.logSort}`); } catch (e) { return; }
   loadImports();
+  loadQsl();
   const el = $("#log-list");
   if (!j.items.length) { el.innerHTML = `<p class="empty">${S.logQ ? "No match." : "No QSOs yet."}</p>`; return; }
   el.innerHTML = j.items.map((q) => {
     const imp = (q.source || "").startsWith("import:");
     const how = imp ? "imported" : q.auto ? "auto" : "manual";
     return `<div class="qrow">
-      <div><span class="c">${esc(q.call)}</span> <span class="dim mono">${esc(q.grid || "")}</span>${imp ? ' <span class="badge wkd">IMPORTED</span>' : ""}</div>
+      <div><span class="c">${esc(q.call)}</span> <span class="dim mono">${esc(q.grid || "")}</span>${imp ? ' <span class="badge wkd">IMPORTED</span>' : ""}${qslBadge(q.qsl)}</div>
       <div class="r">${S.logSort.startsWith("dist") && q.dist_km != null ? `<b>${km(q.dist_km)}</b> · ` : ""}${esc(q.band || "?")}${q.mode && q.mode !== "FT8" ? " " + esc(q.mode) : ""} · ${esc(q.rst_sent || "")}/${esc(q.rst_rcvd || "")}</div>
       <div class="d">${ymd(q.start)} ${hm(q.start)}Z · ${esc([q.country, S.logSort.startsWith("dist") ? "" : km(q.dist_km), how].filter(Boolean).join(" · "))}</div>
       <div class="x"><button class="ghost" data-del="${q.id}" title="Delete from log">✕</button></div></div>`;
   }).join("");
 }
+function qslBadge(list) {
+  if (!list || !list.length) return "";
+  const t = list.map((c) => c.via + (c.rcvd ? ` ${c.rcvd.slice(0, 4)}-${c.rcvd.slice(4, 6)}-${c.rcvd.slice(6, 8)}` : "")).join(", ");
+  return ` <span class="badge qsl" title="QSL received: ${esc(t)}">QSL</span>`;
+}
+async function loadQsl() {
+  let s;
+  try { s = await api("/api/qsl"); } catch (e) { return; }
+  const el = $("#qsl-info");
+  el.hidden = !s.cards;
+  if (!s.cards) return;
+  const un = s.unmatched.slice(-8).map((c) => `${esc(c.call)} ${ymd(c.start)} ${esc(c.band || "")}`).join(", ");
+  el.innerHTML = `${s.confirmed} QSO${s.confirmed === 1 ? "" : "s"} confirmed by ${s.cards} QSL${s.cards === 1 ? "" : "s"}.` +
+    (s.unmatched_count ? ` ${s.unmatched_count} QSL${s.unmatched_count === 1 ? " has" : "s have"} no QSO in this log: ${un}${s.unmatched_count > 8 ? ", …" : ""}.` : "") +
+    ` <a href="#" id="qsl-del">Remove QSLs</a>`;
+}
+$("#qsl-info").addEventListener("click", async (e) => {
+  if (e.target.id !== "qsl-del") return;
+  e.preventDefault();
+  if (!confirm("Remove all imported QSL confirmations? The QSOs stay.")) return;
+  try { const j = await api("/api/qsl", { method: "DELETE" }); toast(`Removed ${j.removed} QSLs`); loadLog(); } catch (err) { toast(err.message, true); }
+});
+$("#qsl-file").addEventListener("change", async (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  if (!files.length) return;
+  const fd = new FormData();
+  files.forEach((f) => fd.append("file", f, f.name));
+  try {
+    const r = await fetch("/api/import/qsl", { method: "POST", body: fd, headers: S.token ? { Authorization: `Bearer ${S.token}` } : {} });
+    if (r.status === 401) return askToken();
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    toast(j.files.map((f) => `${f.file}: ${f.added} QSLs added, ${f.matched} matched to a QSO${f.duplicates ? `, ${f.duplicates} already known` : ""}`).join(" · "));
+    loadLog();
+  } catch (err) { toast(err.message, true); }
+});
 async function loadImports() {
   let list;
   try { list = await api("/api/import"); } catch (e) { return; }

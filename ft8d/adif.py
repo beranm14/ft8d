@@ -36,8 +36,66 @@ def qso_record(q):
         _field("STATION_CALLSIGN", q.get("my_call")),
         _field("MY_GRIDSQUARE", q.get("my_grid")),
         _field("COMMENT", q.get("comment")),
+        qsl_fields(q.get("qsl")),
     ])
     return rec + "<EOR>\n"
+
+
+def qsl_fields(cards):
+    """QSL_RCVD and friends for a QSO's confirmations (store.qsos() gives them as q["qsl"])."""
+    if not cards:
+        return ""
+    out = ""
+    paper = [c for c in cards if (c.get("via") or "") not in ("eQSL", "LoTW")]
+    for c, flag, date in ((next((c for c in cards if c.get("via") == "eQSL"), None), "EQSL_QSL_RCVD", "EQSL_QSLRDATE"),
+                          (next((c for c in cards if c.get("via") == "LoTW"), None), "LOTW_QSL_RCVD", "LOTW_QSLRDATE")):
+        if c:
+            out += _field(flag, "Y") + _field(date, c.get("rcvd"))
+    if paper:
+        out += (_field("QSL_RCVD", "Y") + _field("QSLRDATE", paper[0].get("rcvd")) +
+                _field("QSL_RCVD_VIA", "E") + _field("QSLMSG", paper[0].get("via")))
+    return out
+
+
+VIA_CODES = {"B": "bureau", "D": "direct", "E": "e-mail", "M": "manager"}
+
+
+def to_qsl(rec, assume_confirmed=False):
+    """One parsed record -> a confirmation row for Store.add_qsls, or None if the record
+    does not say a QSL was received (QSL_RCVD, EQSL_QSL_RCVD or LOTW_QSL_RCVD = Y).
+    `assume_confirmed` takes every record as one, e.g. an eQSL inbox download."""
+    call = (rec.get("CALL") or "").upper().strip()
+    start = _ts(rec.get("QSO_DATE"), rec.get("TIME_ON"))
+    if not call or start is None:
+        return None
+    y = lambda k: (rec.get(k) or "").upper() == "Y"
+    if y("LOTW_QSL_RCVD"):
+        via, date = "LoTW", rec.get("LOTW_QSLRDATE")
+    elif y("EQSL_QSL_RCVD"):
+        via, date = "eQSL", rec.get("EQSL_QSLRDATE")
+    elif y("QSL_RCVD") or assume_confirmed:
+        via = rec.get("QSLMSG") if rec.get("QSL_RCVD_VIA", "").upper() == "E" and rec.get("QSLMSG") else None
+        via = via or VIA_CODES.get((rec.get("QSL_RCVD_VIA") or "").upper()) or (
+            "eQSL" if assume_confirmed else "QSL")
+        date = rec.get("QSLRDATE")
+    else:
+        return None
+    freq = None
+    try:
+        freq = int(round(float(rec["FREQ"]) * 1e6)) if rec.get("FREQ") else None
+    except ValueError:
+        pass
+    band = (rec.get("BAND") or "").lower() or (band_of(freq) if freq else None)
+    mode = (rec.get("MODE") or "").upper()
+    if mode == "MFSK" and rec.get("SUBMODE"):
+        mode = rec["SUBMODE"].upper()
+    return {"call": call, "band": band, "mode": mode or None, "start": start, "via": via,
+            "rcvd": (date or "")[:8] or None}
+
+
+def looks_like_eqsl_inbox(text):
+    head = text[:400].lower()
+    return "eqsl" in head and "inbox" in head
 
 
 def header():
