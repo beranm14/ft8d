@@ -90,7 +90,16 @@ def to_qsl(rec, assume_confirmed=False):
     if mode == "MFSK" and rec.get("SUBMODE"):
         mode = rec["SUBMODE"].upper()
     return {"call": call, "band": band, "mode": mode or None, "start": start, "via": via,
-            "rcvd": (date or "")[:8] or None}
+            "rcvd": (date or "")[:8] or None, "card": card_name(rec.get("APP_HAMQSL_CARD"))}
+
+
+CARD_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+
+
+def card_name(name):
+    """A safe file name for a QSL card image, or None: no folders, only [A-Za-z0-9._-]."""
+    base = re.sub(r"[^A-Za-z0-9._-]", "_", (name or "").replace("\\", "/").rsplit("/", 1)[-1])
+    return base if base.lower().endswith(CARD_EXT) and not base.startswith(".") else None
 
 
 def looks_like_eqsl_inbox(text):

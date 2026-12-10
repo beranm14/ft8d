@@ -833,6 +833,12 @@ class QslTests(unittest.TestCase):
         self.assertEqual(s["unmatched"][0]["call"], "G4BTY")
         self.assertEqual(self.store.stats(0)["qso_totals"]["confirmed"], 2)
 
+    def test_card_names_are_safe(self):
+        self.assertEqual(adif.card_name("cards/1a2_G0RVY.png"), "1a2_G0RVY.png")
+        self.assertEqual(adif.card_name("a b.JPG"), "a_b.JPG")
+        for bad in ("../../etc/passwd", ".x.jpg", "evil.html", "", None):
+            self.assertIsNone(adif.card_name(bad))
+
     def test_qsl_survives_reimport_and_links_late_qso(self):
         self.store.add_qsls(self.rows(), "q.adi")
         late = "<CALL:5>G4BTY <QSO_DATE:8>20261209 <TIME_ON:4>1155 <BAND:3>20m <MODE:3>FT8 <EOR>"
@@ -869,7 +875,7 @@ class QslApiTests(unittest.TestCase):
         self.store = _qsl_store()
 
         class E:
-            cfg = {"server": {"token": "t0k"}}
+            cfg = {"server": {"token": "t0k", "data_dir": tempfile.mkdtemp()}}
             clients, events = [], []
             me = "OK3MB"
             def __init__(s, st): s.store = st
@@ -898,4 +904,24 @@ class QslApiTests(unittest.TestCase):
                 j = await (await c.get("/api/qsl", headers=h)).json()
                 self.assertEqual(j["cards"], 0)
                 self.assertTrue(any("QSL import q.adi" in e for e in eng.events))
+
+                # card images ride along with the ADIF and open from the QSL badge
+                from aiohttp import FormData
+                fd = FormData()
+                fd.add_field("file", QSL_ADIF.replace(
+                    "<QSLMSG:11>direct mail", "<QSLMSG:11>direct mail <APP_HAMQSL_CARD:9>g0rvy.png"),
+                    filename="cards.adi")
+                fd.add_field("file", b"\x89PNG fake", filename="g0rvy.png")
+                fd.add_field("file", b"x", filename="../../evil.html")
+                j = await (await c.post("/api/import/qsl", data=fd, headers=h)).json()
+                self.assertEqual(j["card_images"], 1)
+                self.assertEqual(j["files"][0]["file"], "cards.adi")
+                self.assertEqual(len(j["files"]), 2)  # evil.html was read as an (empty) ADIF
+                j = await (await c.get("/api/qsos?sort=qsl", headers=h)).json()
+                self.assertEqual(j["items"][0]["qsl"][0]["card"], "g0rvy.png")
+                r = await c.get("/api/qsl/card/g0rvy.png?token=t0k")
+                self.assertEqual((r.status, await r.read()), (200, b"\x89PNG fake"))
+                self.assertEqual((await c.get("/api/qsl/card/g0rvy.png")).status, 401)
+                self.assertEqual((await c.get("/api/qsl/card/..%2Ft.db?token=t0k")).status, 404)
+                self.assertFalse(os.path.exists(os.path.join(eng.cfg["server"]["data_dir"], "evil.html")))
         asyncio.run(go())

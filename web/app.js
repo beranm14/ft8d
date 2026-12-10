@@ -560,6 +560,8 @@ async function loadLog() {
 function qslBadge(list) {
   if (!list || !list.length) return "";
   const t = list.map((c) => c.via + (c.rcvd ? ` ${c.rcvd.slice(0, 4)}-${c.rcvd.slice(4, 6)}-${c.rcvd.slice(6, 8)}` : "")).join(", ");
+  const card = list.find((c) => c.card);
+  if (card) return ` <a class="badge qsl" target="_blank" rel="noopener" href="/api/qsl/card/${encodeURIComponent(card.card)}${S.token ? "?token=" + encodeURIComponent(S.token) : ""}" title="QSL received: ${esc(t)}. Open the card">QSL ▸</a>`;
   return ` <span class="badge qsl" title="QSL received: ${esc(t)}">QSL</span>`;
 }
 async function loadQsl() {

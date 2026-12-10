@@ -69,6 +69,8 @@ class Store:
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(qsos)")}
         if "source" not in cols:
             self.db.execute("ALTER TABLE qsos ADD COLUMN source TEXT")
+        if "card" not in {r[1] for r in self.db.execute("PRAGMA table_info(qsls)")}:
+            self.db.execute("ALTER TABLE qsls ADD COLUMN card TEXT")
         self._reload_worked()
 
     def _reload_worked(self):
@@ -192,10 +194,10 @@ class Store:
                     continue
                 qid = self._find_qso(c["call"], c.get("band"), c["start"])
                 self.db.execute(
-                    "INSERT INTO qsls (call, band, mode, start, via, rcvd, source, qso_id)"
-                    " VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT INTO qsls (call, band, mode, start, via, rcvd, source, qso_id, card)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
                     (c["call"], c.get("band"), c.get("mode"), c["start"], c.get("via"),
-                     c.get("rcvd"), source, qid))
+                     c.get("rcvd"), source, qid, c.get("card")))
                 added += 1
                 matched += qid is not None
         return added, dupes, matched
@@ -212,7 +214,8 @@ class Store:
             "SELECT COUNT(*) AS cards, COUNT(DISTINCT qso_id) AS confirmed,"
             " SUM(qso_id IS NULL) AS unmatched FROM qsls").fetchone()
         unmatched = [dict(r) for r in self.db.execute(
-            "SELECT call, band, mode, start, via, source FROM qsls WHERE qso_id IS NULL ORDER BY start")]
+            "SELECT call, band, mode, start, via, source, card FROM qsls WHERE qso_id IS NULL"
+            " ORDER BY start")]
         return {"cards": t["cards"], "confirmed": t["confirmed"], "unmatched_count": t["unmatched"] or 0,
                 "unmatched": unmatched}
 
@@ -227,9 +230,12 @@ class Store:
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
             for c in self.db.execute(
-                    f"SELECT qso_id, via, rcvd FROM qsls WHERE qso_id IN ({','.join('?' * len(chunk))})"
+                    f"SELECT qso_id, via, rcvd, card FROM qsls WHERE qso_id IN ({','.join('?' * len(chunk))})"
                     " ORDER BY id", chunk):
-                got.setdefault(c["qso_id"], []).append({"via": c["via"], "rcvd": c["rcvd"]})
+                q = {"via": c["via"], "rcvd": c["rcvd"]}
+                if c["card"]:
+                    q["card"] = c["card"]
+                got.setdefault(c["qso_id"], []).append(q)
         for r in rows:
             r["qsl"] = got.get(r["id"], [])
         return rows

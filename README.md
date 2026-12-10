@@ -140,6 +140,10 @@ another logger's export, or ham-qsl's `out/qsl_cards.adi` (cards received by e-m
 curl -H "Authorization: Bearer <token>" -F "file=@qsl_cards.adi" http://<host>:8073/api/import/qsl
 ```
 
+Card images can come along: select them together with the ADIF (or add more `-F "file=@card.jpg"`)
+and name each one in its record as `APP_HAMQSL_CARD` (ham-qsl does). They are kept in
+`<data_dir>/qsl-cards/`, and the badge then reads **QSL ▸** and opens the card.
+
 A confirmation is matched to a QSO with the same home call (`/P` and prefixes ignored), the same
 band and a start within 20 minutes. Confirmations are kept on their own, so one that has no QSO yet
 is listed under the Log toolbar and is linked as soon as the QSO turns up (for example from an ADIF
