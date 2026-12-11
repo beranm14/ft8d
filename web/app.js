@@ -756,6 +756,8 @@ async function loadStats() {
     [heardStations, "stations heard, 24 h"], [j.countries.length, "countries heard, 24 h"],
     [best ? km(best.dist_km) : "—", best ? `best heard: ${best.from_call}` : "best heard"],
   ];
+  if (t.confirmed) tiles.splice(4, 0, [t.confirmed, "QSOs confirmed (QSL)"], [t.entities_confirmed || 0, "DXCC confirmed"]);
+  const qslCol = j.qso_bands.some((b) => b.confirmed);
   const h0 = Math.floor(now() / 3600) * 3600 - 23 * 3600;
   const hours = Array.from({ length: 24 }, (_, i) => h0 + i * 3600);
   const max = Math.max(1, ...hours.map((h) => perHour[h] || 0));
@@ -768,8 +770,8 @@ async function loadStats() {
     <table class="plain"><tr><th>Country</th><th>Cont</th><th class="n">Stations</th><th class="n">Farthest</th></tr>
     ${j.countries.slice(0, 20).map((c) => `<tr><td>${esc(c.country)}</td><td>${esc(c.cont)}</td><td class="n">${c.stations}</td><td class="n">${km(c.dist_km)}</td></tr>`).join("")}</table>
     <h3>QSOs by band</h3>
-    <table class="plain"><tr><th>Band</th><th class="n">QSOs</th><th class="n">DXCC</th></tr>
-    ${j.qso_bands.map((b) => `<tr><td>${esc(b.band)}</td><td class="n">${b.qsos}</td><td class="n">${b.entities}</td></tr>`).join("") || '<tr><td colspan="3" class="dim">none yet</td></tr>'}</table>`;
+    <table class="plain"><tr><th>Band</th><th class="n">QSOs</th><th class="n">DXCC</th>${qslCol ? '<th class="n">QSL</th>' : ""}</tr>
+    ${j.qso_bands.map((b) => `<tr><td>${esc(b.band)}</td><td class="n">${b.qsos}</td><td class="n">${b.entities}</td>${qslCol ? `<td class="n">${b.confirmed || 0}</td>` : ""}</tr>`).join("") || '<tr><td colspan="3" class="dim">none yet</td></tr>'}</table>`;
 }
 
 /* ---------- activity ---------- */

@@ -832,6 +832,8 @@ class QslTests(unittest.TestCase):
         self.assertEqual((s["cards"], s["confirmed"], s["unmatched_count"]), (3, 2, 1))
         self.assertEqual(s["unmatched"][0]["call"], "G4BTY")
         self.assertEqual(self.store.stats(0)["qso_totals"]["confirmed"], 2)
+        bands = {b["band"]: b["confirmed"] for b in self.store.stats(0)["qso_bands"]}
+        self.assertEqual(bands, {"40m": 2, "20m": 0})
 
     def test_card_names_are_safe(self):
         self.assertEqual(adif.card_name("cards/1a2_G0RVY.png"), "1a2_G0RVY.png")

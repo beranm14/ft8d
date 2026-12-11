@@ -321,7 +321,8 @@ class Store:
             "SELECT from_call, grid, country, dist_km, snr, band, slot FROM decodes"
             " WHERE slot >= ? AND dist_km IS NOT NULL ORDER BY dist_km DESC LIMIT 10", (since,))
         bands = [dict(r) for r in db.execute(
-            "SELECT band, COUNT(*) AS qsos, COUNT(DISTINCT prefix) AS entities FROM qsos"
+            "SELECT band, COUNT(*) AS qsos, COUNT(DISTINCT prefix) AS entities,"
+            " SUM(id IN (SELECT qso_id FROM qsls WHERE qso_id IS NOT NULL)) AS confirmed FROM qsos"
             " GROUP BY band", ())]
         totals = db.execute(
             "SELECT COUNT(*) AS qsos, COUNT(DISTINCT call) AS calls, COUNT(DISTINCT prefix)"
