@@ -11,7 +11,9 @@ import fcntl
 
 
 class RadioError(Exception):
-    pass
+    def __init__(self, msg, code=None):
+        super().__init__(msg)
+        self.code = code
 
 
 class Radio:
@@ -35,6 +37,10 @@ class Radio:
         self.connected = True
 
     def close(self):
+        self.connected = False
+
+    def drop(self):
+        """Forget the connection so that the next open() starts afresh."""
         self.connected = False
 
     def set_dial(self, hz):
@@ -239,6 +245,9 @@ class QmxRadio(Radio):
         with self.lock:
             self._close()
 
+    def drop(self):
+        self.close()
+
     def _send(self, cmd):
         assert "\r" not in cmd and "\n" not in cmd
         try:
@@ -365,8 +374,15 @@ class QmxRadio(Radio):
 
 
 class HamlibRadio(Radio):
-    """Any rig hamlib supports, through rigctld's TCP protocol."""
+    """Any rig hamlib supports, through rigctld's TCP protocol.
+
+    open() only reports connected once the radio itself has answered: rigctld can
+    answer the frequency from its cache while CAT is dead. A rigctld that ft8d started
+    is restarted when it has died, or after RESTART_AFTER failed opens in a row."""
     name = "hamlib"
+    TIMEOUT = 3.0
+    RESTART_AFTER = 3
+    DEAD_LINK = {-5, -6, -8, -13, -14}
 
     def __init__(self, cfg):
         super().__init__(cfg)
@@ -375,51 +391,107 @@ class HamlibRadio(Radio):
         self.sock = None
         self.proc = None
         self.mode = cfg["radio"].get("hamlib_mode", "PKTUSB")
+        self.fails = 0
+        self.restarts = 0
+        self.restart_note = None
+
+    def _start_rigctld(self, args):
+        self.proc = subprocess.Popen(["rigctld", "-T", self.addr[0], "-t", str(self.addr[1])]
+                                     + list(args), stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and self.proc.poll() is None:
+            try:
+                socket.create_connection(self.addr, timeout=0.5).close()
+                return
+            except OSError:
+                time.sleep(0.1)
+
+    def _stop_rigctld(self):
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            self.proc = None
+
+    def _ensure_rigctld(self):
+        args = self.cfg["radio"].get("rigctld_args") or []
+        if not args:
+            return
+        if self.proc is not None and self.proc.poll() is not None:
+            self.restart_note = f"rigctld had exited (code {self.proc.returncode}): restarted it"
+            self.proc = None
+            self.restarts += 1
+        elif self.proc is not None and self.fails >= self.RESTART_AFTER:
+            self.restart_note = (f"rigctld got no answer from the radio {self.fails} times "
+                                 "in a row: restarted it")
+            self._stop_rigctld()
+            self.restarts += 1
+            self.fails = 0
+        if self.proc is None:
+            self._start_rigctld(args)
+
+    def _drop(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock = None
+        self.connected = False
+
+    def drop(self):
+        with self.lock:
+            self._drop()
+
+    def _optional(self, line):
+        """The reply, or None when the rig does not support it; a radio that does not
+        answer is an error."""
+        try:
+            return self._cmd(line)
+        except RadioError as e:
+            if self.sock is None or e.code in self.DEAD_LINK:
+                raise
+            return None
 
     def open(self):
         with self.lock:
-            args = self.cfg["radio"].get("rigctld_args") or []
-            if args and (self.proc is None or self.proc.poll() is not None):
-                self.proc = subprocess.Popen(["rigctld", "-T", self.addr[0], "-t", str(self.addr[1])]
-                                             + list(args), stdout=subprocess.DEVNULL,
-                                             stderr=subprocess.DEVNULL)
-                time.sleep(1.5)
+            self._drop()
+            self._ensure_rigctld()
             try:
-                self.sock = socket.create_connection(self.addr, timeout=3)
+                self.sock = socket.create_connection(self.addr, timeout=self.TIMEOUT)
             except OSError as e:
+                self.fails += 1
                 raise RadioError(f"rigctld at {self.addr[0]}:{self.addr[1]}: {e}") from None
-            self.sock.settimeout(3)
+            self.sock.settimeout(self.TIMEOUT)
+            try:
+                self.dial = int(float(self._cmd("f").splitlines()[0]))
+                pwr = self._optional("l RFPOWER")
+                self.power_settable = pwr is not None
+                if pwr is not None:
+                    self.power_pct = round(float(pwr.splitlines()[0]) * 100, 1)
+                    self.power_w = None
+                    self._power_watts()
+                self.has_meter = self._optional("l RFPOWER_METER_WATTS") is not None
+                self._optional("t")
+            except (RadioError, ValueError, IndexError) as e:
+                self._drop()
+                self.fails += 1
+                raise RadioError(f"the radio does not answer CAT through rigctld ({e})") from None
+            self.fails = 0
             self.connected = True
             self.error = None
-        self.dial = self.get_dial()
-        with self.lock:
-            try:
-                self.power_pct = round(float(self._cmd("l RFPOWER").splitlines()[0]) * 100, 1)
-                self.power_settable = True
-                self.power_w = None
-                self._power_watts()
-            except (RadioError, ValueError, IndexError):
-                self.power_settable = False
-            try:
-                self._meter_watts()
-                self.has_meter = True
-            except (RadioError, ValueError, IndexError):
-                self.has_meter = False
 
     def close(self):
         with self.lock:
-            if self.sock:
-                self.sock.close()
-            self.sock = None
-            self.connected = False
-            if self.proc:
-                self.proc.terminate()
-                try:
-                    self.proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill()
-                    self.proc.wait()
-                self.proc = None
+            self._drop()
+            self._stop_rigctld()
+
+    def info(self):
+        return {**super().info(), "rigctld_restarts": self.restarts}
 
     def _cmd(self, line):
         if not self.sock:
@@ -433,12 +505,15 @@ class HamlibRadio(Radio):
                     raise OSError("rigctld closed the connection")
                 data += chunk
         except OSError as e:
-            self.sock = None
-            self.connected = False
-            raise RadioError(str(e)) from None
+            self._drop()
+            raise RadioError(f"{line!r}: {e or 'timed out'}") from None
         text = data.decode().strip()
         if text.startswith("RPRT") and text != "RPRT 0":
-            raise RadioError(f"rigctld: {line!r} -> {text}")
+            try:
+                code = int(text.split()[1])
+            except (IndexError, ValueError):
+                code = None
+            raise RadioError(f"rigctld: {line!r} -> {text}", code=code)
         return text
 
     def set_dial(self, hz):
@@ -457,6 +532,11 @@ class HamlibRadio(Radio):
     def ptt(self, on):
         with self.lock:
             self._cmd(f"T {1 if on else 0}")
+
+    def keyed(self):
+        with self.lock:
+            r = self._optional("t")
+        return None if r is None else r.splitlines()[0].strip() not in ("", "0")
 
     def _power_watts(self):
         try:

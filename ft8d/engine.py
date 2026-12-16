@@ -28,10 +28,17 @@ from .store import Store
 log = logging.getLogger("ft8d")
 MAX_LATE_S = 1.5
 RESTART_S = 5
+RADIO_RETRY_S = (10, 20, 40, 80, 160, 300)
+RADIO_STABLE_S = 120
 
 
 MUF_REOPEN_MHZ = 0.5
 STORM_WEIGHT = 0.7
+
+
+def _ago(s):
+    s = int(s)
+    return f"{s // 3600} h {s % 3600 // 60} min" if s >= 3600 else f"{s // 60} min" if s >= 60 else f"{s} s"
 
 
 def choose_band(scores, home, weights=None, margin=1.2, extra=2):
@@ -136,6 +143,10 @@ class Engine:
         self.band_check = None
         self.wx = None
         self.wx_closed = set()
+        self.radio_state = None
+        self.radio_up_since = 0
+        self.radio_down_since = None
+        self.radio_restart_logged = False
         for e in reversed(self.store.events(50)):
             self.events.append(e)
 
@@ -690,25 +701,59 @@ class Engine:
         if fixed:
             self.event("warn", "Radio settings put back for FT8: " + ", ".join(fixed))
 
+    def _radio_up(self):
+        if self.radio_state != "up":
+            down = self.radio_state == "down"
+            self.event("good", f"Radio connected ({self.radio.name})" + (
+                f" after {_ago(time.time() - self.radio_down_since)} without CAT" if down else ""))
+        self.radio_state = "up"
+        self.radio_up_since = time.monotonic()
+        self.push_status()
+
+    def _radio_down(self, msg, lost=False):
+        self.radio.error = msg
+        if self.radio_state != "down":
+            self.event("error", f"Radio lost: {msg}" if lost else f"Radio: {msg}")
+            self.radio_state = "down"
+            self.radio_down_since = time.time()
+            self.push_status()
+        else:
+            log.info("radio still down: %s", msg)
+        note = getattr(self.radio, "restart_note", None)
+        if note:
+            self.radio.restart_note = None
+            if self.radio.restarts == 1 or not self.radio_restart_logged:
+                self.event("warn", note)
+                self.radio_restart_logged = True
+            else:
+                log.info("%s", note)
+
+    async def _bring_up_radio(self):
+        await asyncio.to_thread(self.radio.open)
+        try:
+            await self._assert_radio_setup()
+            if self.radio.name != "none":
+                await asyncio.to_thread(self.radio.set_dial, self.dial)
+            self.radio.dial = self.dial
+            await self.apply_gain()
+        except RadioError:
+            self.radio.drop()
+            raise
+
     async def radio_loop(self):
+        """Keep CAT up. Only changes of state become events; while the radio does not
+        answer, the retries back off up to RADIO_RETRY_S[-1] and are only logged."""
+        fails = 0
         while True:
             if not self.radio.connected:
                 try:
-                    await asyncio.to_thread(self.radio.open)
-                    self.event("good", f"Radio connected ({self.radio.name})")
-                    await self._assert_radio_setup()
-                    if self.radio.name != "none":
-                        await asyncio.to_thread(self.radio.set_dial, self.dial)
-                    self.radio.dial = self.dial
-                    await self.apply_gain()
-                    self.push_status()
+                    await self._bring_up_radio()
                 except RadioError as e:
-                    if self.radio.error != str(e):
-                        self.radio.error = str(e)
-                        self.event("error", f"Radio: {e}")
-                        self.push_status()
-                    await asyncio.sleep(10)
+                    fails += 1
+                    self._radio_down(str(e))
+                    await asyncio.sleep(RADIO_RETRY_S[min(fails, len(RADIO_RETRY_S)) - 1])
                     continue
+                self._radio_up()
             await asyncio.sleep(10)
             if self.tx_now or self.pending or self.radio.name in ("none", "sim"):
                 continue
@@ -723,10 +768,11 @@ class Engine:
                     await asyncio.to_thread(self.radio.ptt, False)
                     self.event("error", "Radio was transmitting with nothing scheduled - sent RX")
             except RadioError as e:
-                self.radio.error = str(e)
-                self.event("error", f"Radio lost: {e}")
+                if time.monotonic() - self.radio_up_since > RADIO_STABLE_S:
+                    fails = 0
+                self.radio.drop()
                 self.seq.arm(False)
-                self.push_status()
+                self._radio_down(str(e), lost=True)
                 continue
             if hz != self.dial:
                 b = band_of(hz)
