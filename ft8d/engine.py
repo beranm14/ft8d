@@ -470,13 +470,38 @@ class Engine:
                             self.event("error", f"PTT release failed: {e}")
                             await asyncio.sleep(0.2)
                 self.tx_now = None
-            self.store.add_tx(slot, self.band, self.dial, plan.freq, plan.text, plan.reason)
+            self.store.add_tx(slot, self.band, self.dial, plan.freq, plan.text, plan.reason,
+                              *self.tx_power(start_at))
             self.broadcast({"type": "tx", "slot": slot, "text": plan.text, "freq": plan.freq,
                             "ok": bool(ok), "band": self.band})
             self.seq.on_tx(plan, bool(ok), self.dial)
         finally:
             self.pending.pop(slot, None)
             self.push_status()
+
+    def tx_power(self, since):
+        """(watts, source) of a transmission that started at `since`: what the radio
+        measured, else the power it is set to, else the configured power."""
+        r = self.radio
+        m = r.meter or {}
+        if m.get("w") and m.get("ts", 0) >= since:
+            return float(m["w"]), "meter"
+        if r.power_w and r.power_pct is not None:
+            return float(r.power_w), "radio"
+        w = self.cfg["radio"].get("power_w")
+        return (float(w), "config") if w else (None, None)
+
+    def store_wx(self, wx):
+        rows = [("kp", wx.get("kp_time"), wx.get("kp"), "swpc"),
+                ("sfi", wx.get("sfi_time"), wx.get("sfi"), "swpc")]
+        i = wx.get("iono")
+        if i:
+            src = f"kc2g:{i.get('code')}"
+            rows += [("muf", i.get("time"), i.get("muf"), src), ("fof2", i.get("time"), i.get("fof2"), src)]
+        try:
+            self.store.add_wx(rows, wx.get("ts"))
+        except (TypeError, ValueError) as e:
+            log.info("space weather not stored: %s", e)
 
     async def _read_tx_meter(self, start_at, stop):
         for at in (2.0, 8.0):
@@ -940,6 +965,7 @@ class Engine:
         while True:
             try:
                 wx = await fetch(self.my_ll, float(w["max_km"]), w["ionosonde"])
+                await asyncio.to_thread(self.store_wx, wx)
                 old = self.wx or {}
                 for k in ("kp", "kp_time", "sfi", "sfi_time"):
                     if wx[k] is None:

@@ -29,7 +29,11 @@ CREATE TABLE IF NOT EXISTS calls (
   call TEXT PRIMARY KEY, grid TEXT, last_seen INTEGER);
 CREATE TABLE IF NOT EXISTS settings (
   k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS spacewx (
+  kind TEXT NOT NULL, time INTEGER NOT NULL, value REAL NOT NULL, source TEXT NOT NULL,
+  fetched INTEGER, PRIMARY KEY (kind, time, source));
 """
+WX_KINDS = ("kp", "sfi", "muf", "fof2", "ssn")
 
 
 BAND_ORDER = "CASE band " + " ".join(f"WHEN '{b}' THEN {i}" for i, b in enumerate(FT8_DIAL)) + " END"
@@ -56,6 +60,11 @@ class Store:
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(qsos)")}
         if "source" not in cols:
             self.db.execute("ALTER TABLE qsos ADD COLUMN source TEXT")
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(tx)")}
+        if "power_w" not in cols:
+            self.db.execute("ALTER TABLE tx ADD COLUMN power_w REAL")
+            self.db.execute("ALTER TABLE tx ADD COLUMN power_src TEXT")
+        self.db.execute("CREATE INDEX IF NOT EXISTS tx_slot ON tx(slot)")
         self._reload_worked()
 
     def _reload_worked(self):
@@ -143,9 +152,30 @@ class Store:
         self.db.execute("DELETE FROM qsos WHERE id=?", (qid,))
         self._reload_worked()
 
-    def add_tx(self, slot, band, dial, freq, text, reason):
-        self.db.execute("INSERT INTO tx (slot, band, dial, freq, text, reason) VALUES (?,?,?,?,?,?)",
-                        (slot, band, dial, freq, text, reason))
+    def add_tx(self, slot, band, dial, freq, text, reason, power_w=None, power_src=None):
+        self.db.execute("INSERT INTO tx (slot, band, dial, freq, text, reason, power_w, power_src)"
+                        " VALUES (?,?,?,?,?,?,?,?)",
+                        (slot, band, dial, freq, text, reason, power_w, power_src))
+
+    def add_wx(self, rows, fetched=None):
+        """rows: (kind, time, value, source). Known (kind, time, source) are kept as they are."""
+        fetched = int(fetched or time.time())
+        with self.db:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO spacewx (kind, time, value, source, fetched) VALUES (?,?,?,?,?)",
+                [(k, int(t), float(v), src, fetched) for k, t, v, src in rows
+                 if k in WX_KINDS and t is not None and v is not None])
+
+    def wx_series(self, kind, t0=0, t1=None):
+        """[(time, value)] of one kind, the live fetch preferred over archives at the same time."""
+        rows = self.db.execute(
+            "SELECT time, value, source FROM spacewx WHERE kind=? AND time BETWEEN ? AND ?"
+            " ORDER BY time, source LIKE 'archive:%'", (kind, int(t0), int(t1 or 2**40)))
+        out = []
+        for r in rows:
+            if not out or out[-1][0] != r["time"]:
+                out.append((r["time"], r["value"]))
+        return out
 
     def get_setting(self, k, default=None):
         r = self.db.execute("SELECT v FROM settings WHERE k=?", (k,)).fetchone()

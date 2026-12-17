@@ -9,9 +9,10 @@ import time
 
 from aiohttp import WSMsgType, web
 
-from . import adif
+from . import adif, signals as sig
 
 log = logging.getLogger("ft8d.web")
+ASSETS = ("app.js", "style.css", "charts.js", "signals.js", "forecast.js")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 
 
@@ -125,6 +126,24 @@ def make_app(engine):
         hours = min(24 * 30, int(request.query.get("hours", 24)))
         return web.json_response(engine.store.stats(int(time.time() - hours * 3600)))
 
+    def _num(q, k):
+        v = q.get(k)
+        return float(v) if v not in (None, "") else None
+
+    async def signals(request):
+        q = request.query
+        now = time.time()
+        t0 = _num(q, "from") or now - 86400
+        t1 = _num(q, "to") or now + 60
+        conts = [c for c in (q.get("cont") or "").split(",") if c]
+        out = await asyncio.to_thread(sig.signals, engine.store.db, t0, t1, q.get("band") or None,
+                                      conts, _num(q, "dmin"), _num(q, "dmax"))
+        out["wx"] = {k: engine.store.wx_series(k, t0 - 86400, t1) for k in ("kp", "sfi")}
+        return web.json_response(out)
+
+    async def signals_timeline(request):
+        return web.json_response(await asyncio.to_thread(sig.timeline, engine.store.db))
+
     async def events(request):
         return web.json_response(engine.store.events(int(request.query.get("limit", 200))))
 
@@ -177,14 +196,14 @@ def make_app(engine):
 
     def asset_version():
         return str(int(max(os.path.getmtime(os.path.join(WEB_DIR, f))
-                           for f in ("app.js", "style.css"))))
+                           for f in ASSETS)))
 
     async def index(request):
         with open(os.path.join(WEB_DIR, "index.html"), encoding="utf-8") as f:
             html = f.read()
         v = asset_version()
-        html = html.replace('src="app.js"', f'src="app.js?v={v}"').replace(
-            'href="style.css"', f'href="style.css?v={v}"')
+        for f in ASSETS:
+            html = html.replace(f'="{f}"', f'="{f}?v={v}"')
         return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
     async def no_cache(request, response):
@@ -204,6 +223,8 @@ def make_app(engine):
     app.router.add_delete("/api/import", import_delete)
     app.router.add_get("/api/heard", heard)
     app.router.add_get("/api/stats", stats)
+    app.router.add_get("/api/signals", signals)
+    app.router.add_get("/api/signals/timeline", signals_timeline)
     app.router.add_get("/api/events", events)
     app.router.add_get("/api/tx", tx_log)
     app.router.add_post("/api/control", control)
