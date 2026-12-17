@@ -139,6 +139,11 @@
     }
     for (const dist of [1000, 3000, 8000]) s += `<circle class="fc-ring" r="${rad(dist).toFixed(1)}"/><text class="ch-tick" x="3" y="${(-rad(dist) - 2).toFixed(1)}">${dist / 1000} Mm</text>`;
     SECT.forEach((n, i) => { const [x, y] = pt(R + 11, i * 45); s += `<text class="ch-tick" x="${x}" y="${(+y + 3.5).toFixed(1)}" text-anchor="middle">${n}</text>`; });
+    for (const x of S.heardBy || []) {
+      if (x.band !== d.band || x.az == null || !x.dist_km) continue;
+      const [px, py] = pt(rad(x.dist_km), x.az);
+      s += `<circle class="fc-psk" cx="${px}" cy="${py}" r="3"><title>${x.call} heard you: ${x.dist_km} km${x.snr != null ? `, ${x.snr} dB` : ""} (PSK Reporter, last hour)</title></circle>`;
+    }
     return `<svg class="polar" viewBox="-145 -140 290 280" role="img" aria-label="Where the signals come from">${s}</svg>`;
   }
 
@@ -152,7 +157,7 @@
       <li>farthest ${h.dist_max ? km(h.dist_max) : "none expected"}</li>
       <li>about ${h.qsos} QSOs if you transmit</li>
       <li>sun: you ${h.sun.near}, far end ${h.sun.far || "?"}</li></ul>
-      <p class="dim small">Where from (top regions):</p><ul class="fc-list">${regs || "<li class='dim'>nothing expected</li>"}</ul></div></div>`;
+      ${(S.heardBy || []).some((x) => x.band === d.band && x.az != null) ? `<p class="dim small"><span class="fc-psk-key"></span> pink dots: stations that reported hearing you in the last hour (PSK Reporter)</p>` : ""}<p class="dim small">Where from (top regions):</p><ul class="fc-list">${regs || "<li class='dim'>nothing expected</li>"}</ul></div></div>`;
   }
 
   function table(d) {

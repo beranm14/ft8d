@@ -394,3 +394,36 @@ class WebTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PskHeardTests(unittest.TestCase):
+    XML = ('<receptionReports><receptionReport receiverCallsign="DL1ABC" receiverLocator="JO62" '
+           'frequency="14075100" sNR="-12" mode="FT8" flowStartSeconds="1000"/>'
+           '<receptionReport receiverCallsign="W1XYZ" receiverLocator="FN31" frequency="7075000" '
+           'sNR="-20" mode="FT8" flowStartSeconds="900"/></receptionReports>')
+
+    def test_heard_items_carry_bearing_and_band(self):
+        import asyncio
+        from unittest import mock
+        from ft8d import pskreporter
+
+        class Resp:
+            def raise_for_status(self): pass
+            async def text(self): return PskHeardTests.XML
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): pass
+
+        class Sess:
+            def __init__(self, *a, **k): pass
+            def get(self, *a, **k): return Resp()
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): pass
+
+        with mock.patch("aiohttp.ClientSession", Sess):
+            out = asyncio.run(pskreporter.fetch_heard("N0CALL", "JO70CB"))
+        by = {x["call"]: x for x in out}
+        self.assertEqual(by["DL1ABC"]["band"], "20m")
+        self.assertEqual(by["W1XYZ"]["band"], "40m")
+        self.assertTrue(0 <= by["DL1ABC"]["az"] < 360)
+        self.assertTrue(260 < by["W1XYZ"]["az"] < 320)
+        self.assertGreater(by["W1XYZ"]["dist_km"], 5000)

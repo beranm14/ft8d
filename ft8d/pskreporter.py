@@ -9,7 +9,8 @@ import time
 import xml.etree.ElementTree as ET
 
 from . import __version__
-from .geo import distance_km, grid_to_latlon
+from .bands import band_of
+from .geo import bearing_deg, distance_km, grid_to_latlon
 
 log = logging.getLogger("ft8d.psk")
 HOST, PORT = "report.pskreporter.info", 4739
@@ -101,7 +102,9 @@ async def fetch_heard(call, my_grid=None, seconds=3600):
         item = {"call": rc, "grid": g[:6], "freq": int(a.get("frequency") or 0),
                 "snr": int(a["sNR"]) if a.get("sNR") else None, "mode": a.get("mode"),
                 "time": int(a.get("flowStartSeconds") or 0),
-                "dist_km": round(distance_km(me, ll)) if me and ll else None}
+                "dist_km": round(distance_km(me, ll)) if me and ll else None,
+                "az": round(bearing_deg(me, ll)) if me and ll else None}
+        item["band"] = band_of(item["freq"]) if item["freq"] else None
         if rc not in out or item["time"] > out[rc]["time"]:
             out[rc] = item
     return sorted(out.values(), key=lambda x: -x["time"])

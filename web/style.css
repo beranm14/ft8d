@@ -325,6 +325,8 @@ svg.chart { width: 100%; height: auto; display: block; touch-action: pan-y; }
 .fc-bar.lv-closed { opacity: .25; } .fc-bar.lv-poor { opacity: .45; } .fc-bar.lv-fair { opacity: .72; } .fc-bar.lv-good { opacity: 1; }
 .fc-whisk { stroke: var(--muted); stroke-width: 1.2; }
 .fc-hit { fill: transparent; cursor: pointer; }
+.fc-psk-key { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #f778ba; }
+.fc-psk { fill: #f778ba; stroke: var(--bg); stroke-width: 1; }
 .fc-obs { fill: var(--good); stroke: var(--bg); stroke-width: 1.5; }
 .fc-now { stroke: var(--tx); stroke-dasharray: 3 3; stroke-width: 1; }
 .fc-band { fill: var(--accent); opacity: .2; }
