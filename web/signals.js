@@ -155,10 +155,10 @@
     const snrs = hr.flatMap((r) => [r.snr_median, r.snr_best]).filter((v) => v != null);
     if (snrs.length) {
       f = Charts.frame({ h: 140, x: [lo, hi], y: [Math.min(-24, ...snrs) - 1, Math.max(5, ...snrs) + 1], xt, xfmt: xf, ylabel: "SNR dB" });
-      const med = hr.map((r) => [mid(r), r.snr_median]), best = hr.map((r) => [mid(r), r.snr_best]);
+      const med = hr.map((r) => [mid(r), r.snr_median]).filter((p) => p[1] != null), best = hr.map((r) => [mid(r), r.snr_best]).filter((p) => p[1] != null);
       out.push(["Signal strength per hour: median and best",
         Charts.wrap(f, `<line class="ch-limitline" x1="${f.mg.l}" x2="${Charts.W - f.mg.r}" y1="${f.y(-21)}" y2="${f.y(-21)}"/>` +
-          Charts.path(f, best, "ln ln-best") + Charts.path(f, med, "ln ln-med") +
+          Charts.path(f, Charts.gaps(best, 2 * HOUR), "ln ln-best") + Charts.path(f, Charts.gaps(med, 2 * HOUR), "ln ln-med") +
           Charts.dots(f, best, "dot-best", 2, (p) => `${fmtDayHM(p[0] - HOUR / 2)}: best ${p[1]} dB`) +
           Charts.dots(f, med, "dot-med", 2, (p) => `${fmtDayHM(p[0] - HOUR / 2)}: median ${p[1]} dB`), "SNR per hour") +
         Charts.legend([["var(--good)", "best"], ["var(--accent)", "median"], ["var(--muted)", "FT8 limit −21 dB"]])]);
@@ -172,7 +172,7 @@
       const pm = Math.max(...pw.map((r) => r.power_max_w || r.power_w), 1);
       f = Charts.frame({ h: 110, x: [lo, hi], y: [0, pm * 1.15], xt, xfmt: xf, ylabel: "W" });
       const pts = pw.map((r) => [mid(r), r.power_w]);
-      out.push(["Our transmit power (hourly mean)", Charts.wrap(f, Charts.path(f, pts, "ln ln-pw", true) +
+      out.push(["Our transmit power (hourly mean)", Charts.wrap(f, Charts.path(f, Charts.gaps(pts, 2 * HOUR), "ln ln-pw", true) +
         Charts.dots(f, pts, "dot-pw", 2, (p) => `${fmtDayHM(p[0] - HOUR / 2)}: ${p[1]} W`), "Transmit power")]);
     } else if (hr.some((r) => r.tx)) {
       out.push(["Our transmit power", '<p class="dim small">No power recorded in this range yet: it is stored from the first transmission after the update.</p>']);

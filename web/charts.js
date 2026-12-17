@@ -14,7 +14,7 @@ const Charts = (() => {
   }
 
   function frame({ h = 150, m = {}, x: [x0, x1], y: [y0, y1], xt, yt, xfmt = String, yfmt = String, ylabel = "" }) {
-    const mg = { l: 44, r: 10, t: 8, b: 20, ...m };
+    const mg = { l: 44, r: 10, t: ylabel ? 16 : 8, b: 20, ...m };
     const iw = W - mg.l - mg.r, ih = h - mg.t - mg.b;
     const x = (v) => mg.l + ((v - x0) / (x1 - x0 || 1)) * iw;
     const y = (v) => mg.t + ih - ((v - y0) / (y1 - y0 || 1)) * ih;
@@ -24,9 +24,10 @@ const Charts = (() => {
         `<text class="ch-tick" x="${mg.l - 5}" y="${y(v) + 3.5}" text-anchor="end">${esc(yfmt(v))}</text>`;
     }
     for (const v of xt || ticks(x0, x1, 6)) {
-      g += `<text class="ch-tick" x="${x(v)}" y="${h - 5}" text-anchor="middle">${esc(xfmt(v))}</text>`;
+      const X = x(v);
+      g += `<text class="ch-tick" x="${X}" y="${h - 5}" text-anchor="${X < 22 ? "start" : "middle"}">${esc(xfmt(v))}</text>`;
     }
-    if (ylabel) g += `<text class="ch-tick" x="4" y="${mg.t + 8}">${esc(ylabel)}</text>`;
+    if (ylabel) g += `<text class="ch-tick" x="4" y="9">${esc(ylabel)}</text>`;
     return { x, y, g, mg, iw, ih, h };
   }
 
@@ -57,9 +58,15 @@ const Charts = (() => {
     }).join("");
   }
 
+  function gaps(pts, maxGap) {
+    const out = [];
+    pts.forEach((p, i) => { if (i && p[0] - pts[i - 1][0] > maxGap) out.push([p[0], null]); out.push(p); });
+    return out;
+  }
+
   function legend(items) {
     return `<div class="ch-legend">${items.map(([c, t]) => `<span><i style="background:${c}"></i>${esc(t)}</span>`).join("")}</div>`;
   }
 
-  return { W, ticks, frame, wrap, path, dots, bars, legend, bandColor };
+  return { W, ticks, frame, wrap, path, dots, bars, gaps, legend, bandColor };
 })();
