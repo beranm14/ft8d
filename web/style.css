@@ -293,3 +293,24 @@ dialog h3 { margin: 0 0 10px; }
   .tabs { top: 45px; padding: 0 6px; }
   .tabs button { padding: 10px 9px; }
 }
+
+/* charts, signals */
+svg.chart { width: 100%; height: auto; display: block; touch-action: pan-y; }
+.ch-grid { stroke: var(--line); stroke-width: 1; }
+.ch-tick { fill: var(--muted); font-size: 10.5px; font-family: var(--mono); }
+.ch-note { fill: var(--muted); font-size: 10px; }
+.ch-bar { fill: var(--accent); } .ch-bar2 { fill: var(--odd); } .ch-bar3 { fill: var(--warn); }
+.ch-limit { fill: var(--tx); opacity: .08; }
+.ch-limitline { stroke: var(--muted); stroke-dasharray: 4 3; stroke-width: 1; }
+.ln { fill: none; stroke-width: 1.6; stroke-linejoin: round; }
+.ln-best { stroke: var(--good); } .ln-med { stroke: var(--accent); } .ln-pw { stroke: var(--gold); }
+.dot-best { fill: var(--good); } .dot-med { fill: var(--accent); } .dot-pw { fill: var(--gold); }
+.ch-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin: 2px 0 10px 44px; }
+.ch-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.sg-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.sg-filters { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin: 6px 0 4px; }
+.sg-filters .chips { margin: 0; }
+.brush svg { cursor: ew-resize; touch-action: none; user-select: none; }
+.br-sel { fill: var(--accent); opacity: .18; } .br-handle { fill: var(--accent); }
+.small { font-size: 12px; }
+#tab-signals h3, #tab-forecast h3 { margin: 18px 0 4px; font-size: 14px; color: var(--muted); font-weight: 600; }

@@ -5,6 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const S = {
+  loaders: {},
   token: "", status: null, slots: [], txs: {}, events: [], heardBy: [],
   ws: null, wsDelay: 1000, offset: 0, filter: "all", tab: "band",
   waterfall: true, mapMin: 60, map: null, mapLayers: null, logQ: "",
@@ -531,6 +532,7 @@ function showTab(t) {
   if (t === "log") loadLog();
   if (t === "map") loadMap();
   if (t === "stats") loadStats();
+  if (S.loaders[t]) S.loaders[t]();
 }
 
 /* ---------- log ---------- */

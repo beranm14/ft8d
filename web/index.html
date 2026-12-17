@@ -98,6 +98,8 @@
   <button data-tab="log">Log <span id="log-count" class="count"></span></button>
   <button data-tab="map">Map</button>
   <button data-tab="stats">Stats</button>
+  <button data-tab="signals">Signals</button>
+  <button data-tab="forecast">Forecast</button>
   <button data-tab="activity">Activity</button>
   <button data-tab="settings">Settings</button>
 </nav>
@@ -155,6 +157,25 @@
 
   <section id="tab-stats" class="tab">
     <div id="stats"></div>
+  </section>
+
+  <section id="tab-signals" class="tab">
+    <div class="sg-bar">
+      <div id="sg-presets" class="chips"><button data-p="today">Today</button><button data-p="7d">7 days</button><button data-p="all">Everything</button></div>
+      <span id="sg-range" class="mono dim small"></span>
+    </div>
+    <div id="sg-brush" class="brush"></div>
+    <p class="dim small">Drag on the timeline to choose dates: the edges resize, the middle moves.</p>
+    <div class="sg-filters">
+      <div id="sg-band" class="chips"></div>
+      <div id="sg-cont" class="chips"></div>
+      <select id="sg-dist" aria-label="Distance"></select>
+    </div>
+    <div id="sg-out"></div>
+  </section>
+
+  <section id="tab-forecast" class="tab">
+    <div id="fc"></div>
   </section>
 
   <section id="tab-activity" class="tab">
@@ -252,5 +273,8 @@
 
 <div id="toast" class="toast" role="status" hidden></div>
 <script src="app.js"></script>
+<script src="charts.js"></script>
+<script src="signals.js"></script>
+<script src="forecast.js"></script>
 </body>
 </html>
