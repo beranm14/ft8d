@@ -201,12 +201,12 @@
   function render() {
     const d = fc.data;
     if (!d) return;
-    const hasFocus = document.activeElement && $("#fc").contains(document.activeElement);
     const out = $("#fc-out");
     out.innerHTML = !d.usable ? `<p class="empty">This antenna can't be used on ${esc(d.band)}.</p>` :
+      !d.data.samples ? `<p class="empty">No history on ${esc(d.band)} yet. Let the station listen on this band for a few hours and the forecast fills in.</p>` :
       tiles(d) + todayCard(d) + "<h3>Expected decodes per hour (UTC), you and the far end</h3>" + hourlyChart(d) +
       "<h3>Expected signal strength</h3>" + snrChart(d) + "<h3>Hour in detail</h3>" + hourDetail(d) + "<h3>All hours</h3>" + table(d) + dataNote(d);
-    if (!hasFocus || true) celebrate(d);
+    celebrate(d);
   }
 
   function build() {
