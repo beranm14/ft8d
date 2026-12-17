@@ -1,0 +1,279 @@
+"""Three ways to predict what the station hears on a band in a given hour.
+
+Every model is fitted on a list of Samples and answers predict(band, t, sfi, kp) with a Prediction:
+expected decodes per hour of listening, the SNR quantiles of what is decoded, the farthest
+distance, and the expected decodes in each cell of the polar grid (cells.py)."""
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .cells import N_CELLS, RINGS_KM
+from .solar import ssn_from_sfi
+
+FT8_LIMIT_DB = -21.0
+HOUR = 3600
+
+
+@dataclass
+class Prediction:
+    rate: float
+    snr_p10: float = None
+    snr_p50: float = None
+    snr_p90: float = None
+    dist_max: float = None
+    cells: list = field(default_factory=lambda: [0.0] * N_CELLS)
+    n_eff: float = None
+    decodes_per_station: float = 11.0
+
+
+def dps_of(ss):
+    """Decodes per distinct station over a full hour of listening."""
+    full = [s for s in ss if s.exposure >= 0.85] or ss
+    return sum(s.decodes for s in full) / max(1, sum(s.stations for s in full))
+
+
+def circ_dist(h1, h2):
+    d = abs(h1 - h2) % 24
+    return min(d, 24 - d)
+
+
+def _wmean(w, v):
+    ok = [(a, b) for a, b in zip(w, v) if b is not None]
+    sw = sum(a for a, _ in ok)
+    return sum(a * b for a, b in ok) / sw if sw > 0 else None
+
+
+class Empirical:
+    """Kernel regression over our own samples of the same band: nearby hours of the day, similar
+    flux and Kp count most. With little data it shrinks towards the band's overall average."""
+
+    name = "empirical"
+
+    def __init__(self, hour_sigma=2.0, sfi_sigma=20.0, kp_sigma=1.5, shrink=3.0):
+        self.hs, self.ss, self.ks, self.shrink = hour_sigma, sfi_sigma, kp_sigma, shrink
+
+    def fit(self, samples):
+        self.by_band = {}
+        for s in samples:
+            self.by_band.setdefault(s.band, []).append(s)
+        self.dps = {b: dps_of(v) for b, v in self.by_band.items()}
+        return self
+
+    def _weights(self, ss, hour, sfi, kp):
+        w = []
+        for s in ss:
+            x = math.exp(-0.5 * (circ_dist(s.hour, hour) / self.hs) ** 2)
+            if sfi is not None and s.sfi is not None:
+                x *= math.exp(-0.5 * ((s.sfi - sfi) / self.ss) ** 2)
+            if kp is not None and s.kp is not None:
+                x *= math.exp(-0.5 * ((s.kp - kp) / self.ks) ** 2)
+            w.append(x)
+        return w
+
+    def predict(self, band, t, sfi=None, kp=None):
+        ss = self.by_band.get(band)
+        if not ss:
+            return Prediction(0.0, n_eff=0.0)
+        w = self._weights(ss, (t % 86400) // HOUR, sfi, kp)
+        sw = sum(w)
+        n_eff = sw * sw / sum(x * x for x in w) if sw > 0 else 0.0
+        prior_w = self.shrink
+        ones = [1.0] * len(ss)
+
+        def blend(field_):
+            vals = [field_(s) for s in ss]
+            loc, glob = _wmean(w, vals), _wmean(ones, vals)
+            if loc is None or glob is None:
+                return glob
+            a = n_eff / (n_eff + prior_w)
+            return a * loc + (1 - a) * glob
+
+        cells = [blend(lambda s, c=c: s.cells.get(c, 0) / s.exposure) for c in range(N_CELLS)]
+        return Prediction(blend(lambda s: s.rate), blend(lambda s: s.snr_p10), blend(lambda s: s.snr_p50),
+                          blend(lambda s: s.snr_p90), blend(lambda s: s.dist_max), cells, n_eff,
+                          self.dps[band])
+
+
+def open_prob(snr_db, thr=FT8_LIMIT_DB, width=4.0):
+    return 1.0 / (1.0 + np.exp(-(np.asarray(snr_db, dtype=float) - thr) / width))
+
+
+def _cells_dist_max(cells):
+    best = None
+    for c, v in enumerate(cells):
+        if v >= 0.5:
+            d = RINGS_KM[c // 8]
+            best = d if best is None or d > best else best
+    return best
+
+
+class Physics:
+    """VOACAP only. `grid.snr(band, t, ssn)` gives the predicted SNR per cell for a reference
+    transmitter; the only fitted number is one scale factor (stations per open cell)."""
+
+    name = "physics"
+    TYPICAL_STATION_DB = -16.0
+
+    def __init__(self, grid, offset_db=None):
+        self.grid = grid
+        self.offset = self.TYPICAL_STATION_DB if offset_db is None else offset_db
+
+    def fit(self, samples):
+        self.scale = {}
+        self.dps = {}
+        for b in {s.band for s in samples}:
+            ss = [s for s in samples if s.band == b]
+            self.dps[b] = dps_of(ss)
+            num = den = 0.0
+            for s in ss:
+                p = self._open(b, s.t, s.sfi)
+                if p is None:
+                    continue
+                num += s.rate * p.sum()
+                den += p.sum() ** 2
+            self.scale[b] = num / den if den else 0.0
+        return self
+
+    def _open(self, band, t, sfi):
+        snr = self.grid.snr(band, t, ssn_from_sfi(sfi if sfi is not None else 100.0))
+        return None if snr is None else open_prob(snr + self.offset)
+
+    def predict(self, band, t, sfi=None, kp=None):
+        p = self._open(band, t, sfi)
+        if p is None or band not in self.scale:
+            return Prediction(0.0)
+        cells = list(self.scale[band] * p)
+        return Prediction(float(sum(cells)), dist_max=_cells_dist_max(cells), cells=cells,
+                          decodes_per_station=self.dps[band])
+
+
+class Blend:
+    """VOACAP shaped by our decodes: per band a dB offset (our antenna, noise and the typical power
+    of the stations we hear), a Kp penalty, and for every cell how many stations live there,
+    all fitted on our own samples. The SNR quantiles come from a line fitted to the samples."""
+
+    name = "blend"
+    OFFSETS = np.arange(-60.0, 15.1, 2.0)
+    KP_PENALTY = (0.0, 1.0, 2.0, 3.0)
+
+    def __init__(self, grid, ridge=0.02):
+        self.grid = grid
+        self.ridge = ridge
+
+    def _snr_matrix(self, band, ss):
+        rows = []
+        for s in ss:
+            snr = self.grid.snr(band, s.t, ssn_from_sfi(s.sfi if s.sfi is not None else 100.0))
+            rows.append(snr)
+        return rows
+
+    def _p(self, snr, s_kp, off, kpen):
+        pen = kpen * max(0.0, (s_kp if s_kp is not None else 2.0) - 2.0)
+        return open_prob(snr + off - pen)
+
+    def fit(self, samples):
+        self.par = {}
+        for b in sorted({s.band for s in samples}):
+            ss = [s for s in samples if s.band == b]
+            snrs = self._snr_matrix(b, ss)
+            keep = [(s, x) for s, x in zip(ss, snrs) if x is not None]
+            if not keep:
+                continue
+            Y = np.array([[s.cells.get(c, 0) / s.exposure for c in range(N_CELLS)] for s, _ in keep])
+            best = None
+            for off in self.OFFSETS:
+                for kpen in self.KP_PENALTY:
+                    P = np.array([self._p(x, s.kp, off, kpen) for s, x in keep])
+                    A = np.maximum(0.0, (Y * P).sum(0) / ((P * P).sum(0) + self.ridge))
+                    err = float(((Y - A * P) ** 2).sum())
+                    if best is None or err < best[0]:
+                        best = (err, off, kpen, A)
+            _, off, kpen, A = best
+            xs, y50, y10, y90 = [], [], [], []
+            for s, x in keep:
+                p = self._p(x, s.kp, off, kpen) * A
+                if p.sum() > 0 and s.snr_p50 is not None:
+                    xs.append(float((p * (x + off)).sum() / p.sum()))
+                    y50.append(s.snr_p50); y10.append(s.snr_p10); y90.append(s.snr_p90)
+            if len(xs) >= 3 and np.ptp(xs) > 1e-6:
+                slope, icpt = np.polyfit(xs, y50, 1)
+                slope = min(max(slope, 0.0), 1.0)
+                icpt = float(np.mean(y50) - slope * np.mean(xs))
+            else:
+                slope, icpt = 0.0, float(np.mean(y50)) if y50 else -10.0
+            d10 = float(np.mean(np.array(y50) - np.array(y10))) if y50 else 8.0
+            d90 = float(np.mean(np.array(y90) - np.array(y50))) if y50 else 8.0
+            dps = dps_of(ss)
+            self.par[b] = {"off": float(off), "kpen": float(kpen), "A": A, "slope": float(slope), "icpt": icpt,
+                           "d10": d10, "d90": d90, "dps": dps}
+        return self
+
+    def predict(self, band, t, sfi=None, kp=None):
+        par = self.par.get(band)
+        if par is None:
+            return Prediction(0.0)
+        snr = self.grid.snr(band, t, ssn_from_sfi(sfi if sfi is not None else 100.0))
+        if snr is None:
+            return Prediction(0.0)
+        p = self._p(snr, kp, par["off"], par["kpen"]) * par["A"]
+        tot = float(p.sum())
+        p50 = None
+        if tot > 0:
+            x = float((p * (snr + par["off"])).sum() / tot)
+            p50 = par["icpt"] + par["slope"] * x
+        cells = [float(v) for v in p]
+        return Prediction(tot, None if p50 is None else p50 - par["d10"], p50,
+                          None if p50 is None else p50 + par["d90"], _cells_dist_max(cells), cells,
+                          decodes_per_station=par["dps"])
+
+
+class Climatology:
+    """The yardstick: the band's average over the training data, whatever the hour."""
+
+    name = "climatology"
+
+    def fit(self, samples):
+        self.m = {}
+        for b in {s.band for s in samples}:
+            ss = [s for s in samples if s.band == b]
+            def avg(f):
+                v = [f(s) for s in ss if f(s) is not None]
+                return sum(v) / len(v) if v else None
+            cells = [avg(lambda s, c=c: s.cells.get(c, 0) / s.exposure) for c in range(N_CELLS)]
+            self.m[b] = Prediction(avg(lambda s: s.rate), avg(lambda s: s.snr_p10), avg(lambda s: s.snr_p50),
+                                   avg(lambda s: s.snr_p90), avg(lambda s: s.dist_max), cells)
+        return self
+
+    def predict(self, band, t, sfi=None, kp=None):
+        return self.m.get(band) or Prediction(0.0)
+
+
+class Mix:
+    """The average of other models: empirical history where there is some, physics for the shape."""
+
+    name = "mix"
+
+    def __init__(self, models, weights=None):
+        self.models = models
+        self.weights = weights or [1.0] * len(models)
+
+    def fit(self, samples):
+        for m in self.models:
+            m.fit(samples)
+        return self
+
+    def predict(self, band, t, sfi=None, kp=None):
+        ps = [m.predict(band, t, sfi, kp) for m in self.models]
+        sw = sum(self.weights)
+
+        def avg(f):
+            v = [(w, f(p)) for w, p in zip(self.weights, ps) if f(p) is not None]
+            sv = sum(w for w, _ in v)
+            return sum(w * x for w, x in v) / sv if sv else None
+
+        cells = [sum(w * p.cells[c] for w, p in zip(self.weights, ps)) / sw for c in range(N_CELLS)]
+        return Prediction(avg(lambda p: p.rate), avg(lambda p: p.snr_p10), avg(lambda p: p.snr_p50),
+                          avg(lambda p: p.snr_p90), avg(lambda p: p.dist_max), cells,
+                          ps[0].n_eff, ps[-1].decodes_per_station)
