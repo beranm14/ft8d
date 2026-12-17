@@ -263,7 +263,7 @@ Other rigs: `radio.backend = "hamlib"` talks to `rigctld` (or starts it with
 
 ## Data and API
 
-`~/.local/share/ft8d/ft8d.db` (SQLite) holds every decode (pruned after 30 days),
+`~/.local/share/ft8d/ft8d.db` (SQLite) holds every decode (pruned after 120 days; the Signals and Forecast tabs learn from that history),
 QSO, transmission and activity entry. The `--sim` mode uses a separate `…-sim`
 directory, so simulated QSOs never mix with real ones.
 
@@ -275,6 +275,8 @@ All `/api/*` endpoints need `Authorization: Bearer <token>` (or `?token=`):
 | `GET /api/ws` | WebSocket: `status`, `decodes`, `tx`, `event`, `qso_logged`, `heard_by`, `level` (once a second); binary waterfall rows (type 1) and, after `{"type":"listen","on":true}`, receiver audio (type 2) |
 | `GET /api/qsos?q=&limit=` · `DELETE /api/qsos/{id}` | the log |
 | `GET /api/log.adi` | ADIF export |
+| `GET /api/signals?from=&to=&band=&continent=&dist=` · `/api/signals/timeline` | Signals tab: SNR histogram, per-hour decodes, median/best SNR, longest distance, our power |
+| `GET /api/forecast?band=&sfi=&kp=&muf=&power=&profile=&heading=&limit=&details=` · `/api/antennas` | Forecast tab: 24 hours for today, antenna profiles |
 | `GET /api/decodes?minutes=` · `/api/heard?minutes=` · `/api/stats?hours=` · `/api/events` · `/api/tx` | history |
 | `POST /api/control` | `{"action": "arm", "on": true}`, `halt`, `mode`, `band`, `call`, `tx_freq`, `skip`, `cq_resume`, `settings`, `rx_gain` (`db`), `tx_power` (`pct`) |
 

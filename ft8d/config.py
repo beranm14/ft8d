@@ -14,7 +14,7 @@ DEFAULTS = {
         "port": 8073,
         "token": "",                 # empty = no authentication (only for a trusted LAN)
         "data_dir": "~/.local/share/ft8d",
-        "retention_days": 30,        # decodes older than this are pruned (QSOs never are)
+        "retention_days": 120,       # decodes older than this are pruned (QSOs never are)
     },
     "radio": {
         "backend": "qmx",            # qmx | hamlib | none | sim

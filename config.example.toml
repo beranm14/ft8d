@@ -10,7 +10,7 @@ listen = "0.0.0.0"              # "127.0.0.1" if you only reach it through a rev
 port = 8073
 token = ""                      # REQUIRED unless the server is only reachable from a trusted LAN
 data_dir = "~/.local/share/ft8d" # database, ADIF log, jt9 scratch files
-retention_days = 30             # decodes older than this are pruned (QSOs are kept forever)
+retention_days = 120            # decodes older than this are pruned (QSOs are kept forever)
 
 [radio]
 backend = "qmx"                 # qmx | hamlib | none | sim
