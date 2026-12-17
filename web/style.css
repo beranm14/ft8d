@@ -235,7 +235,7 @@ main { padding: 10px 16px 40px; }
 table.plain { width: 100%; border-collapse: collapse; font-size: 14px; }
 table.plain td, table.plain th { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: left; }
 table.plain th { color: var(--muted); font-weight: 500; font-size: 12px; }
-table.plain td.n { text-align: right; font-variant-numeric: tabular-nums; }
+table.plain th.n, table.plain td.n { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* activity */
 .events { list-style: none; padding: 0; margin: 0; }
@@ -314,3 +314,31 @@ svg.chart { width: 100%; height: auto; display: block; touch-action: pan-y; }
 .br-sel { fill: var(--accent); opacity: .18; } .br-handle { fill: var(--accent); }
 .small { font-size: 12px; }
 #tab-signals h3, #tab-forecast h3 { margin: 18px 0 4px; font-size: 14px; color: var(--muted); font-weight: 600; }
+
+/* forecast */
+.fc-inputs { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 6px 0; }
+.fc-inputs label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 2px; }
+.fc-inputs input { width: 6.5em; } .fc-inputs select { max-width: 15em; }
+.fc-details { margin: 6px 0 10px; } .fc-details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.warn-t { color: var(--warn); } .good-t { color: var(--good); }
+.fc-bar { fill: var(--accent); } .fc-bar.sel { stroke: var(--text); stroke-width: 1.5; }
+.fc-bar.lv-closed { opacity: .25; } .fc-bar.lv-poor { opacity: .45; } .fc-bar.lv-fair { opacity: .72; } .fc-bar.lv-good { opacity: 1; }
+.fc-whisk { stroke: var(--muted); stroke-width: 1.2; }
+.fc-hit { fill: transparent; cursor: pointer; }
+.fc-obs { fill: var(--good); stroke: var(--bg); stroke-width: 1.5; }
+.fc-now { stroke: var(--tx); stroke-dasharray: 3 3; stroke-width: 1; }
+.fc-band { fill: var(--accent); opacity: .2; }
+.fc-today { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin: 8px 0; font-size: 14px; }
+.fc-today.beat { border-color: var(--good); background: var(--cq-bg); }
+.fc-hour { display: grid; grid-template-columns: minmax(200px, 300px) 1fr; gap: 12px; align-items: center; }
+.fc-hour h3 { margin-top: 0 !important; }
+@media (max-width: 560px) { .fc-hour { grid-template-columns: 1fr; } }
+.fc-list { list-style: none; padding: 0; margin: 4px 0; font-size: 14px; } .fc-list li { padding: 2px 0; }
+svg.polar { width: 100%; height: auto; } .fc-cell { fill: var(--accent); } .fc-ring { fill: none; stroke: var(--line); }
+.fc-table tr { cursor: pointer; } .fc-table tr.cur { background: var(--bg-3); }
+.pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--bg-3); }
+.pill.lv-good { background: var(--cq-bg); color: var(--good); } .pill.lv-poor { color: var(--warn); } .pill.lv-closed { color: var(--muted); }
+.confetti { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 50; }
+.confetti i { position: absolute; top: -12px; width: 8px; height: 12px; border-radius: 2px; animation: fall 2.6s ease-in forwards; }
+@keyframes fall { to { transform: translateY(105vh) rotate(540deg); opacity: .8; } }
+@media (prefers-reduced-motion: reduce) { .confetti { display: none; } }

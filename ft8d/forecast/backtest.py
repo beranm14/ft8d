@@ -81,11 +81,31 @@ def evaluate(samples, make_models, min_days=2):
     return out
 
 
+def evaluate_unseen_band(samples, grid):
+    """Fit on all bands but one, predict the one left out: how the physics-based models behave on a band
+    the station never listened to. The yardstick is the other bands' average rate."""
+    out = {}
+    bands = sorted({s.band for s in samples})
+    for held in bands:
+        train = [s for s in samples if s.band != held]
+        test = [s for s in samples if s.band == held]
+        if not train or len(test) < 3:
+            continue
+        mean_rate = float(np.mean([s.rate for s in train]))
+        obs = np.array([s.rate for s in test])
+        models = {"other-bands mean": None, "physics": Physics(grid).fit(train), "blend": Blend(grid).fit(train)}
+        for name, m in models.items():
+            est = np.array([mean_rate if m is None else (m.predict(s.band, s.t, s.sfi, s.kp).rate or 0.0) for s in test])
+            out.setdefault(name, []).append({"band": held, "corr": _corr(obs, est),
+                                             "mae": float(np.mean(np.abs(obs - est))), "n": len(test)})
+    return out
+
+
 def default_models(grid=None):
     def make():
         ms = [Climatology(), Empirical()]
         if grid is not None:
-            ms += [Physics(grid), Blend(grid), Mix([Empirical(), Blend(grid)])]
+            ms += [Physics(grid), Blend(grid), Mix([Empirical(shrink=0.0), Blend(grid)], k=4.0)]
         return ms
     return make
 
@@ -119,9 +139,14 @@ def main(argv=None):
         print(f"no VOACAP table: {e}", file=sys.stderr)
     res = evaluate(samples, default_models(grid))
     print(f"{len(samples)} band-hours, {len({s.day for s in samples})} days\n" + fmt(res))
+    unseen = evaluate_unseen_band(samples, grid) if grid is not None else {}
+    if unseen:
+        print("\nunseen band (fitted on the other bands only):")
+        for name, rows in unseen.items():
+            print(f"  {name:<17}" + "  ".join(f"{r['band']}: corr {'-' if r['corr'] is None else format(r['corr'], '.2f')} MAE {r['mae']:.0f}" for r in rows))
     if a.json:
         with open(a.json, "w") as f:
-            json.dump(res, f, indent=1)
+            json.dump({"leave_one_day_out": res, "unseen_band": unseen}, f, indent=1)
 
 
 if __name__ == "__main__":

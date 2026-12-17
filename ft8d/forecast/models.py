@@ -87,7 +87,7 @@ class Empirical:
             loc, glob = _wmean(w, vals), _wmean(ones, vals)
             if loc is None or glob is None:
                 return glob
-            a = n_eff / (n_eff + prior_w)
+            a = n_eff / (n_eff + prior_w) if n_eff + prior_w > 0 else 0.0
             return a * loc + (1 - a) * glob
 
         cells = [blend(lambda s, c=c: s.cells.get(c, 0) / s.exposure) for c in range(N_CELLS)]
@@ -100,10 +100,10 @@ def open_prob(snr_db, thr=FT8_LIMIT_DB, width=4.0):
     return 1.0 / (1.0 + np.exp(-(np.asarray(snr_db, dtype=float) - thr) / width))
 
 
-def _cells_dist_max(cells):
+def _cells_dist_max(cells, min_decodes=2.0):
     best = None
     for c, v in enumerate(cells):
-        if v >= 0.5:
+        if v >= min_decodes:
             d = RINGS_KM[c // 8]
             best = d if best is None or d > best else best
     return best
@@ -210,8 +210,16 @@ class Blend:
                            "d10": d10, "d90": d90, "dps": dps}
         return self
 
+    def calibrated(self, band):
+        return band in self.par
+
+    def _fallback(self):
+        ps = list(self.par.values())
+        return {k: (np.mean([p[k] for p in ps], axis=0) if k != "A" else np.mean([p["A"] for p in ps], axis=0))
+                for k in ps[0]} if ps else None
+
     def predict(self, band, t, sfi=None, kp=None):
-        par = self.par.get(band)
+        par = self.par.get(band) or self._fallback()
         if par is None:
             return Prediction(0.0)
         snr = self.grid.snr(band, t, ssn_from_sfi(sfi if sfi is not None else 100.0))
@@ -251,13 +259,14 @@ class Climatology:
 
 
 class Mix:
-    """The average of other models: empirical history where there is some, physics for the shape."""
+    """The first model (history) and the second (calibrated physics) weighted by how much history
+    there is for the hour: n / (n + k) for the first, the rest for the second."""
 
     name = "mix"
 
-    def __init__(self, models, weights=None):
+    def __init__(self, models, k=3.0):
         self.models = models
-        self.weights = weights or [1.0] * len(models)
+        self.k = k
 
     def fit(self, samples):
         for m in self.models:
@@ -265,15 +274,16 @@ class Mix:
         return self
 
     def predict(self, band, t, sfi=None, kp=None):
-        ps = [m.predict(band, t, sfi, kp) for m in self.models]
-        sw = sum(self.weights)
+        a, b = (m.predict(band, t, sfi, kp) for m in self.models)
+        n = a.n_eff or 0.0
+        w = n / (n + self.k)
 
-        def avg(f):
-            v = [(w, f(p)) for w, p in zip(self.weights, ps) if f(p) is not None]
-            sv = sum(w for w, _ in v)
-            return sum(w * x for w, x in v) / sv if sv else None
+        def avg(x, y):
+            if x is None or y is None:
+                return y if x is None else x
+            return w * x + (1 - w) * y
 
-        cells = [sum(w * p.cells[c] for w, p in zip(self.weights, ps)) / sw for c in range(N_CELLS)]
-        return Prediction(avg(lambda p: p.rate), avg(lambda p: p.snr_p10), avg(lambda p: p.snr_p50),
-                          avg(lambda p: p.snr_p90), avg(lambda p: p.dist_max), cells,
-                          ps[0].n_eff, ps[-1].decodes_per_station)
+        cells = [w * x + (1 - w) * y for x, y in zip(a.cells, b.cells)]
+        return Prediction(avg(a.rate, b.rate), avg(a.snr_p10, b.snr_p10), avg(a.snr_p50, b.snr_p50),
+                          avg(a.snr_p90, b.snr_p90), avg(a.dist_max, b.dist_max), cells, n,
+                          b.decodes_per_station if b.rate else a.decodes_per_station)

@@ -19,6 +19,7 @@ from .codec import Decoder, EncodeError, encode
 from .cty import Cty
 from .dsp import FT8_TX_OFFSET_S, WATERFALL_HZ, Listener, Meter, ft8_waveform, waterfall_bytes
 from .freqpick import FreqPicker
+from .forecast.service import ForecastService
 from .geo import distance_km, grid_to_latlon
 from .message import bare
 from .radio import RadioError, make_radio
@@ -89,6 +90,7 @@ class Engine:
         os.makedirs(cfg["server"]["data_dir"], exist_ok=True)
         self.store = Store(os.path.join(cfg["server"]["data_dir"], "ft8d.db"))
         self.cty = Cty()
+        self.forecast = ForecastService.create(self.store, self.grid, self.cty, cfg["radio"].get("power_w"))
         self.picker = FreqPicker()
         self.seq = Sequencer(cfg, self.store, self.cty, self.picker,
                              on_event=self.event, on_log=self._log_qso)
@@ -1003,12 +1005,22 @@ class Engine:
             from .pskreporter import Uploader
             self.psk = Uploader(self.me, self.grid, self.cfg["pskreporter"].get("antenna", ""))
             asyncio.create_task(self.psk.run())
-        tasks = [self.slot_loop, self.radio_loop, self.housekeeping, self.hop_loop]
+        tasks = [self.slot_loop, self.radio_loop, self.housekeeping, self.hop_loop, self.forecast_loop]
         if self.cfg["pskreporter"].get("heard_lookup") and self.world is None:
             tasks.append(self.heard_loop)
         if self.cfg["spacewx"].get("enabled") and self.world is None:
             tasks.append(self.wx_loop)
         self.tasks = [asyncio.create_task(self._supervise(t)) for t in tasks]
+
+    async def forecast_loop(self):
+        """Refit the forecast model every hour, away from the slot loop."""
+        await asyncio.sleep(30)
+        while True:
+            try:
+                await asyncio.to_thread(self.forecast.refresh, True)
+            except Exception as e:
+                log.warning("forecast refit failed: %r", e)
+            await asyncio.sleep(3600)
 
     async def _supervise(self, make):
         """Keep a background loop alive: an unexpected error is reported and the loop restarted."""

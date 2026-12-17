@@ -10,6 +10,8 @@ import time
 from aiohttp import WSMsgType, web
 
 from . import adif, signals as sig
+from .bands import FT8_DIAL
+from .forecast import antennas
 
 log = logging.getLogger("ft8d.web")
 ASSETS = ("app.js", "style.css", "charts.js", "signals.js", "forecast.js")
@@ -30,6 +32,24 @@ class Client:
             self.q.put_nowait(data)
         except asyncio.QueueFull:
             pass
+
+
+def _details(d):
+    """The end-fed form, checked: wire length, transformer, tuner, height, slope."""
+    if not d:
+        return None
+    out = {}
+    if d.get("length_m") not in (None, ""):
+        out["length_m"] = min(max(float(d["length_m"]), 1.0), 300.0)
+    if d.get("transformer") in ("49:1", "9:1", "none", "unknown"):
+        out["transformer"] = d["transformer"]
+    if "tuner" in d:
+        out["tuner"] = bool(d["tuner"])
+    if d.get("height_m") not in (None, ""):
+        out["height_m"] = min(max(float(d["height_m"]), 0.5), 100.0)
+    if d.get("slope_deg") not in (None, ""):
+        out["slope_deg"] = min(max(float(d["slope_deg"]), 0.0), 90.0)
+    return out or None
 
 
 def make_app(engine):
@@ -141,6 +161,33 @@ def make_app(engine):
         out["wx"] = {k: engine.store.wx_series(k, t0 - 86400, t1) for k in ("kp", "sfi")}
         return web.json_response(out)
 
+    async def forecast(request):
+        q = request.query
+        band = q.get("band") or engine.band
+        if band not in FT8_DIAL:
+            return web.json_response({"error": "unknown band"}, status=400)
+        profile = q.get("profile") or antennas.DEFAULT
+        if profile not in antennas.PROFILES:
+            return web.json_response({"error": "unknown antenna profile"}, status=400)
+        try:
+            details = json.loads(q["details"]) if q.get("details") else None
+            details = _details(details)
+            args = dict(sfi=_num(q, "sfi"), kp=_num(q, "kp"), muf=_num(q, "muf"), power_w=_num(q, "power"),
+                        heading=_num(q, "heading"), limit_db=_num(q, "limit") or -21.0)
+        except (ValueError, TypeError) as e:
+            return web.json_response({"error": f"bad input: {e}"}, status=400)
+
+        def run():
+            fc = engine.forecast.forecast(band, profile=profile, details=details, **args)
+            fc["today"] = engine.forecast.today(band, fc)
+            return fc
+        return web.json_response(await asyncio.to_thread(run))
+
+    async def antennas_list(request):
+        return web.json_response({"profiles": antennas.profile_summary(), "default": antennas.DEFAULT,
+                                  "bands": sorted((b for b in FT8_DIAL if b not in ("6m", "2m")), key=FT8_DIAL.get),
+                                  "calibration": engine.forecast.calibration_report()})
+
     async def signals_timeline(request):
         return web.json_response(await asyncio.to_thread(sig.timeline, engine.store.db))
 
@@ -225,6 +272,8 @@ def make_app(engine):
     app.router.add_get("/api/stats", stats)
     app.router.add_get("/api/signals", signals)
     app.router.add_get("/api/signals/timeline", signals_timeline)
+    app.router.add_get("/api/forecast", forecast)
+    app.router.add_get("/api/antennas", antennas_list)
     app.router.add_get("/api/events", events)
     app.router.add_get("/api/tx", tx_log)
     app.router.add_post("/api/control", control)

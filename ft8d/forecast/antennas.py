@@ -12,7 +12,7 @@ DEFAULT = "endfed"
 
 
 def _bands(spec):
-    return {f"{k[1:]}m": v for k, v in spec.items()}
+    return {f"{k}m": v for k, v in spec.items()}
 
 
 PROFILES = {
