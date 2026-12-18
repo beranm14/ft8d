@@ -106,6 +106,15 @@ class AntennaTests(unittest.TestCase):
 
     def test_power_db(self):
         self.assertAlmostEqual(antennas.power_db(100, 10), 10.0)
+        self.assertAlmostEqual(antennas.power_db(10, 10), 0.0)
+        self.assertAlmostEqual(antennas.power_db(20, 10), 3.0103, places=3)
+        self.assertAlmostEqual(antennas.power_db(5, 10), -3.0103, places=3)
+
+    def test_power_db_stays_finite_for_zero_watts(self):
+        low = antennas.power_db(0, 10)
+        self.assertTrue(math.isfinite(low))
+        self.assertLess(low, -50)
+        self.assertTrue(math.isfinite(antennas.power_db(10, 0)))
 
 
 class DataTests(unittest.TestCase):
