@@ -134,9 +134,19 @@ class EngineRadioLoopTests(Fast, unittest.TestCase):
         self.assertEqual(self.texts(e, "Radio connected"), [])
         self.assertEqual(len(self.texts(e, "Radio")), 1, self.texts(e, "Radio"))
         self.assertFalse(e.radio.connected)
-        self.assertEqual(delays[:6], [10, 20, 40, 80, 160, 300])
-        self.assertEqual(set(delays[6:]), {300})
+        self.assertEqual(delays[:4], [10, 20, 30, 60])
+        self.assertEqual(set(delays[4:]), {60})
         self.assertIn("does not answer CAT", e.radio.error)
+
+    def test_still_down_goes_to_the_journal_rarely(self):
+        rig = FakeRigctld(CAT_DEAD)
+        try:
+            with self.assertLogs("ft8d", "INFO") as logs:
+                self.run_loop(rig, 12)
+        finally:
+            rig.close()
+        still = [x for x in logs.output if "still down" in x]
+        self.assertEqual(len(still), 1, still)   # same message, well within RADIO_QUIET_LOG_S
 
     def test_radio_back_then_lost_again(self):
         def heal(rig, e):
@@ -156,7 +166,7 @@ class EngineRadioLoopTests(Fast, unittest.TestCase):
         self.assertRegex(radio[1], r"^Radio connected \(hamlib\) after \d+ s without CAT")
         self.assertTrue(radio[2].startswith("Radio lost: "))
         self.assertFalse(e.radio.connected)
-        self.assertEqual(delays[:3], [10, 20, 40])
+        self.assertEqual(delays[:3], [10, 20, 30])
 
 
 class RigctldRestartTests(Fast, unittest.TestCase):
@@ -200,6 +210,38 @@ class RigctldRestartTests(Fast, unittest.TestCase):
         finally:
             r.close()
         self.assertIsNone(r.proc)
+
+    def test_rejected_read_restarts_rigctld_at_the_next_open(self):
+        """2026-12-20: the G90 switched back on, but the rigctld started while it was off
+        answered 'f' -> RPRT -9 until ft8d restarted it 2-3 retries (10-15 min) later."""
+        with open(self.state, "w") as f:
+            f.write("rejected ok")
+        r = HamlibRadio(hamlib_cfg(f"127.0.0.1:{free_port()}", ["-m", "3088"]))
+        try:
+            with self.assertRaises(RadioError) as cm:
+                r.open()
+            self.assertIn("RPRT -9", str(cm.exception))
+            r.open()
+            self.assertTrue(r.connected)
+            self.assertEqual((r.restarts, len(self.pids())), (1, 2))
+        finally:
+            r.close()
+
+    def test_rigctld_still_starting_is_not_counted_as_failing(self):
+        with open(self.state, "w") as f:
+            f.write("slow")
+        r = HamlibRadio(hamlib_cfg(f"127.0.0.1:{free_port()}", ["-m", "3088"]))
+        try:
+            with mock.patch.object(HamlibRadio, "START_WAIT", 0.1):
+                for _ in range(HamlibRadio.RESTART_AFTER):
+                    self.assertRaises(RadioError, r.open)   # connection refused: not listening yet
+            self.assertEqual(r.fails, 0)
+            time.sleep(0.8)
+            r.open()
+            self.assertTrue(r.connected)
+            self.assertEqual((r.restarts, len(self.pids())), (0, 1))
+        finally:
+            r.close()
 
     def test_rigctld_that_exited_is_started_again(self):
         with open(self.state, "w") as f:

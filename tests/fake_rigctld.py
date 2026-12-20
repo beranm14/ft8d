@@ -10,6 +10,7 @@ import os
 import socket
 import sys
 import threading
+import time
 
 HANG = object()
 HEALTHY = {"f": "14074000", "F": "RPRT 0", "M": "RPRT 0", "T": "RPRT 0", "t": "0",
@@ -79,7 +80,9 @@ class FakeRigctld:
 
 def main(argv):
     """As a rigctld stand-in: the state file holds one behaviour per start ("hang",
-    "dead" or "ok"); each start takes the next line and appends its pid to <state>.pids."""
+    "dead", "ok", "rejected" = 'f' answers RPRT -9 like a hamlib that opened the rig while
+    the radio was off, "slow" = ok but listens only after 0.6 s); each start takes the next
+    word and appends its pid to <state>.pids."""
     host, port = argv[argv.index("-T") + 1], int(argv[argv.index("-t") + 1])
     state = os.environ["FAKE_RIGCTLD_STATE"]
     with open(state) as f:
@@ -89,9 +92,12 @@ def main(argv):
         n = len(f.read().split())
         f.write(f"{os.getpid()}\n")
     mode = modes[min(n, len(modes) - 1)]
-    replies = {"hang": {}, "dead": CAT_DEAD, "ok": HEALTHY}[mode]
+    replies = {"hang": {}, "dead": CAT_DEAD, "ok": HEALTHY, "slow": HEALTHY,
+               "rejected": {**HEALTHY, "f": "RPRT -9"}}[mode]
     if mode == "hang":
         replies = {k: HANG for k in HEALTHY}
+    if mode == "slow":
+        time.sleep(0.6)
     FakeRigctld(replies, host, port)
     threading.Event().wait()
 

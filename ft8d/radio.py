@@ -378,11 +378,15 @@ class HamlibRadio(Radio):
 
     open() only reports connected once the radio itself has answered: rigctld can
     answer the frequency from its cache while CAT is dead. A rigctld that ft8d started
-    is restarted when it has died, or after RESTART_AFTER failed opens in a row."""
+    is restarted when it has died, after RESTART_AFTER failed opens in a row, or at once
+    when the radio rejects a plain read (STALE): hamlib 4.5 that opened the rig while the
+    radio was off keeps answering RPRT -9 after the radio is back, and a fresh one works."""
     name = "hamlib"
     TIMEOUT = 3.0
     RESTART_AFTER = 3
     DEAD_LINK = {-5, -6, -8, -13, -14}
+    STALE = {-9}          # RIG_ERJCTED from a read that the radio answers when hamlib is fresh
+    START_WAIT = 15.0     # rigctld listens only after its first try to open the rig (slow when the radio is off)
 
     def __init__(self, cfg):
         super().__init__(cfg)
@@ -399,7 +403,7 @@ class HamlibRadio(Radio):
         self.proc = subprocess.Popen(["rigctld", "-T", self.addr[0], "-t", str(self.addr[1])]
                                      + list(args), stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + self.START_WAIT
         while time.monotonic() < deadline and self.proc.poll() is None:
             try:
                 socket.create_connection(self.addr, timeout=0.5).close()
@@ -464,7 +468,8 @@ class HamlibRadio(Radio):
             try:
                 self.sock = socket.create_connection(self.addr, timeout=self.TIMEOUT)
             except OSError as e:
-                self.fails += 1
+                if self.proc is None or self.proc.poll() is not None:
+                    self.fails += 1  # our own rigctld still starting up is not a failure of it
                 raise RadioError(f"rigctld at {self.addr[0]}:{self.addr[1]}: {e}") from None
             self.sock.settimeout(self.TIMEOUT)
             try:
@@ -480,6 +485,8 @@ class HamlibRadio(Radio):
             except (RadioError, ValueError, IndexError) as e:
                 self._drop()
                 self.fails += 1
+                if getattr(e, "code", None) in self.STALE:
+                    self.fails = max(self.fails, self.RESTART_AFTER)
                 raise RadioError(f"the radio does not answer CAT through rigctld ({e})") from None
             self.fails = 0
             self.connected = True

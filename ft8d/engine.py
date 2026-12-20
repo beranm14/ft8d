@@ -29,7 +29,8 @@ from .store import Store
 log = logging.getLogger("ft8d")
 MAX_LATE_S = 1.5
 RESTART_S = 5
-RADIO_RETRY_S = (10, 20, 40, 80, 160, 300)
+RADIO_RETRY_S = (10, 20, 30, 60)  # a radio switched back on is found within a minute
+RADIO_QUIET_LOG_S = 300  # 'radio still down' goes to the journal at most this often (or when it changes)
 RADIO_STABLE_S = 120
 
 
@@ -149,6 +150,7 @@ class Engine:
         self.radio_up_since = 0
         self.radio_down_since = None
         self.radio_restart_logged = False
+        self.radio_down_logged = (0.0, None)
         for e in reversed(self.store.events(50)):
             self.events.append(e)
 
@@ -745,7 +747,10 @@ class Engine:
             self.radio_down_since = time.time()
             self.push_status()
         else:
-            log.info("radio still down: %s", msg)
+            t, last = self.radio_down_logged
+            if msg != last or time.monotonic() - t >= RADIO_QUIET_LOG_S:
+                log.info("radio still down: %s", msg)
+                self.radio_down_logged = (time.monotonic(), msg)
         note = getattr(self.radio, "restart_note", None)
         if note:
             self.radio.restart_note = None
