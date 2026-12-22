@@ -129,6 +129,27 @@ Tick the bands under **Settings → Band hopping** (or `bands.hop` in `config.to
 Either way a hop waits for the QSO in progress, and picking a band by hand pauses
 hopping for an hour.
 
+## QSL confirmations
+
+**Log → Import QSLs** takes an ADIF of confirmations and marks the QSOs they confirm with a green
+**QSL** badge (hover it for the service and date). It reads `QSL_RCVD`, `EQSL_QSL_RCVD` and
+`LOTW_QSL_RCVD` = `Y`, so a LoTW "QSLs" download, an eQSL inbox download (every record counts),
+another logger's export, or ham-qsl's `out/qsl_cards.adi` (cards received by e-mail) all work:
+
+```bash
+curl -H "Authorization: Bearer <token>" -F "file=@qsl_cards.adi" http://<host>:8073/api/import/qsl
+```
+
+Card images can come along: select them together with the ADIF (or add more `-F "file=@card.jpg"`)
+and name each one in its record as `APP_HAMQSL_CARD` (ham-qsl does). They are kept in
+`<data_dir>/qsl-cards/`, and the badge then reads **QSL ▸** and opens the card.
+
+A confirmation is matched to a QSO with the same home call (`/P` and prefixes ignored), the same
+band and a start within 20 minutes. Confirmations are kept on their own, so one that has no QSO yet
+is listed under the Log toolbar and is linked as soon as the QSO turns up (for example from an ADIF
+import). **QSL received first** sorts the log by it, Stats counts confirmed QSOs and entities, and
+**Export ADIF** writes the QSL fields. **Remove QSLs** drops the confirmations and keeps the QSOs.
+
 ## Importing your old logs (worked before)
 
 Upload one or more `.adi` files from qFT8, WSJT-X, fldigi, a logbook program and so on.

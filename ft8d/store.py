@@ -32,8 +32,20 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS spacewx (
   kind TEXT NOT NULL, time INTEGER NOT NULL, value REAL NOT NULL, source TEXT NOT NULL,
   fetched INTEGER, PRIMARY KEY (kind, time, source));
+CREATE TABLE IF NOT EXISTS qsls (
+  id INTEGER PRIMARY KEY, call TEXT, band TEXT, mode TEXT, start INTEGER,
+  via TEXT, rcvd TEXT, source TEXT, qso_id INTEGER);
+CREATE INDEX IF NOT EXISTS qsls_qso ON qsls(qso_id);
 """
 WX_KINDS = ("kp", "sfi", "muf", "fof2", "ssn")
+
+QSL_WINDOW_S = 20 * 60
+
+
+def base_call(call):
+    """The home call of a portable call: OK3MB/P -> OK3MB, F/OK3MB -> OK3MB."""
+    parts = (call or "").upper().strip().split("/")
+    return max(parts, key=len) if len(parts) > 1 else parts[0]
 
 
 BAND_ORDER = "CASE band " + " ".join(f"WHEN '{b}' THEN {i}" for i, b in enumerate(FT8_DIAL)) + " END"
@@ -45,6 +57,7 @@ QSO_SORTS = {
     "call": "call ASC, start DESC",
     "country": "country IS NULL, country ASC, call ASC",
     "band": f"{BAND_ORDER} IS NULL, {BAND_ORDER}, start DESC",
+    "qsl": "id IN (SELECT qso_id FROM qsls WHERE qso_id IS NOT NULL) DESC, start DESC",
     "report": ("rst_rcvd IS NULL OR rst_rcvd = '' OR COALESCE(mode, 'FT8') NOT IN ('FT8', 'FT4'), "
                "CAST(rst_rcvd AS INTEGER) DESC, start DESC"),
 }
@@ -65,6 +78,8 @@ class Store:
             self.db.execute("ALTER TABLE tx ADD COLUMN power_w REAL")
             self.db.execute("ALTER TABLE tx ADD COLUMN power_src TEXT")
         self.db.execute("CREATE INDEX IF NOT EXISTS tx_slot ON tx(slot)")
+        if "card" not in {r[1] for r in self.db.execute("PRAGMA table_info(qsls)")}:
+            self.db.execute("ALTER TABLE qsls ADD COLUMN card TEXT")
         self._reload_worked()
 
     def _reload_worked(self):
@@ -136,6 +151,8 @@ class Store:
                     continue
                 self.add_qso({**q, "source": source})
                 imported += 1
+        if imported:
+            self.link_qsls()
         return imported, dupes
 
     def imported_summary(self):
@@ -146,11 +163,91 @@ class Store:
     def delete_imported(self):
         n = self.db.execute("DELETE FROM qsos WHERE source LIKE 'import:%'").rowcount
         self._reload_worked()
+        self.link_qsls()
         return n
 
     def delete_qso(self, qid):
         self.db.execute("DELETE FROM qsos WHERE id=?", (qid,))
         self._reload_worked()
+        self.db.execute("UPDATE qsls SET qso_id=NULL WHERE qso_id=?", (qid,))
+
+    # ---- QSL confirmations ------------------------------------------------------------
+    def _find_qso(self, call, band, start):
+        """The logged QSO a confirmation is for: same home call, same band (if known), start
+        within QSL_WINDOW_S; the closest one wins. A confirmation without a time (start
+        at 00:00) may match any QSO that day."""
+        lo, hi = start - QSL_WINDOW_S, start + QSL_WINDOW_S
+        if start % 86400 == 0:
+            hi = start + 86400
+        rows = self.db.execute(
+            "SELECT id, call, band, start FROM qsos WHERE start BETWEEN ? AND ?", (lo, hi))
+        best = None
+        for r in rows:
+            if base_call(r["call"]) != base_call(call) or (band and r["band"] != band):
+                continue
+            if best is None or abs(r["start"] - start) < abs(best["start"] - start):
+                best = r
+        return best["id"] if best else None
+
+    def add_qsls(self, rows, source):
+        """Store confirmations and link each to its QSO. -> (added, duplicates, matched).
+        A duplicate is the same call, band and service within 2 minutes."""
+        added = dupes = matched = 0
+        with self.db:
+            for c in rows:
+                hit = self.db.execute(
+                    "SELECT 1 FROM qsls WHERE call=? AND band IS ? AND via IS ? AND ABS(start-?) < 120",
+                    (c["call"], c.get("band"), c.get("via"), c["start"])).fetchone()
+                if hit:
+                    dupes += 1
+                    continue
+                qid = self._find_qso(c["call"], c.get("band"), c["start"])
+                self.db.execute(
+                    "INSERT INTO qsls (call, band, mode, start, via, rcvd, source, qso_id, card)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    (c["call"], c.get("band"), c.get("mode"), c["start"], c.get("via"),
+                     c.get("rcvd"), source, qid, c.get("card")))
+                added += 1
+                matched += qid is not None
+        return added, dupes, matched
+
+    def link_qsls(self):
+        """Match every confirmation again, e.g. after QSOs were imported or removed."""
+        with self.db:
+            for r in self.db.execute("SELECT id, call, band, start FROM qsls").fetchall():
+                self.db.execute("UPDATE qsls SET qso_id=? WHERE id=?",
+                                (self._find_qso(r["call"], r["band"], r["start"]), r["id"]))
+
+    def qsl_summary(self):
+        t = self.db.execute(
+            "SELECT COUNT(*) AS cards, COUNT(DISTINCT qso_id) AS confirmed,"
+            " SUM(qso_id IS NULL) AS unmatched FROM qsls").fetchone()
+        unmatched = [dict(r) for r in self.db.execute(
+            "SELECT call, band, mode, start, via, source, card FROM qsls WHERE qso_id IS NULL"
+            " ORDER BY start")]
+        return {"cards": t["cards"], "confirmed": t["confirmed"], "unmatched_count": t["unmatched"] or 0,
+                "unmatched": unmatched}
+
+    def delete_qsls(self):
+        return self.db.execute("DELETE FROM qsls").rowcount
+
+    def _with_qsl(self, rows):
+        ids = [r["id"] for r in rows]
+        if not ids:
+            return rows
+        got = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for c in self.db.execute(
+                    f"SELECT qso_id, via, rcvd, card FROM qsls WHERE qso_id IN ({','.join('?' * len(chunk))})"
+                    " ORDER BY id", chunk):
+                q = {"via": c["via"], "rcvd": c["rcvd"]}
+                if c["card"]:
+                    q["card"] = c["card"]
+                got.setdefault(c["qso_id"], []).append(q)
+        for r in rows:
+            r["qsl"] = got.get(r["id"], [])
+        return rows
 
     def add_tx(self, slot, band, dial, freq, text, reason, power_w=None, power_src=None):
         self.db.execute("INSERT INTO tx (slot, band, dial, freq, text, reason, power_w, power_src)"
@@ -205,7 +302,7 @@ class Store:
             like = f"%{q.upper()}%"
             args = [like, f"%{q}%", like, q.lower()]
         sql += f" ORDER BY {QSO_SORTS[sort]} LIMIT ? OFFSET ?"
-        return [dict(r) for r in self.db.execute(sql, args + [limit, offset])]
+        return self._with_qsl([dict(r) for r in self.db.execute(sql, args + [limit, offset])])
 
     def qso_count(self):
         return self.db.execute("SELECT COUNT(*) FROM qsos").fetchone()[0]
@@ -214,7 +311,7 @@ class Store:
         sql = "SELECT * FROM qsos"
         if not include_imported:
             sql += " WHERE source IS NULL OR source NOT LIKE 'import:%'"
-        return [dict(r) for r in self.db.execute(sql + " ORDER BY start")]
+        return self._with_qsl([dict(r) for r in self.db.execute(sql + " ORDER BY start")])
 
     def decodes_since(self, slot, limit=2000):
         rows = self.db.execute("SELECT * FROM decodes WHERE slot >= ? ORDER BY slot DESC, snr DESC"
@@ -254,12 +351,15 @@ class Store:
             "SELECT from_call, grid, country, dist_km, snr, band, slot FROM decodes"
             " WHERE slot >= ? AND dist_km IS NOT NULL ORDER BY dist_km DESC LIMIT 10", (since,))
         bands = [dict(r) for r in db.execute(
-            "SELECT band, COUNT(*) AS qsos, COUNT(DISTINCT prefix) AS entities FROM qsos"
+            "SELECT band, COUNT(*) AS qsos, COUNT(DISTINCT prefix) AS entities,"
+            " SUM(id IN (SELECT qso_id FROM qsls WHERE qso_id IS NOT NULL)) AS confirmed FROM qsos"
             " GROUP BY band", ())]
         totals = db.execute(
             "SELECT COUNT(*) AS qsos, COUNT(DISTINCT call) AS calls, COUNT(DISTINCT prefix)"
-            " AS entities, COUNT(DISTINCT substr(grid,1,4)) AS grids, MAX(dist_km) AS best_km"
-            " FROM qsos").fetchone()
+            " AS entities, COUNT(DISTINCT substr(grid,1,4)) AS grids, MAX(dist_km) AS best_km,"
+            " (SELECT COUNT(DISTINCT qso_id) FROM qsls) AS confirmed,"
+            " (SELECT COUNT(DISTINCT q.prefix) FROM qsos q JOIN qsls c ON c.qso_id = q.id)"
+            " AS entities_confirmed FROM qsos").fetchone()
         return {"hourly": hourly, "countries": countries,
                 "best_heard": [dict(r) for r in best], "qso_bands": bands,
                 "qso_totals": dict(totals)}
