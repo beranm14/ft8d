@@ -142,7 +142,7 @@
     for (const x of S.heardBy || []) {
       if (x.band !== d.band || x.az == null || !x.dist_km) continue;
       const [px, py] = pt(rad(x.dist_km), x.az);
-      s += `<circle class="fc-psk" cx="${px}" cy="${py}" r="3"><title>${x.call} heard you: ${x.dist_km} km${x.snr != null ? `, ${x.snr} dB` : ""} (PSK Reporter, last hour)</title></circle>`;
+      s += `<circle class="fc-psk" cx="${px}" cy="${py}" r="3"><title>${esc(x.call)} heard you: ${x.dist_km} km${x.snr != null ? `, ${x.snr} dB` : ""} (PSK Reporter, last hour)</title></circle>`;
     }
     return `<svg class="polar" viewBox="-145 -140 290 280" role="img" aria-label="Where the signals come from">${s}</svg>`;
   }
@@ -204,8 +204,15 @@
     const out = $("#fc-out");
     out.innerHTML = !d.usable ? `<p class="empty">This antenna can't be used on ${esc(d.band)}.</p>` :
       !d.data.samples ? `<p class="empty">No history on ${esc(d.band)} yet. Let the station listen on this band for a few hours and the forecast fills in.</p>` :
-      tiles(d) + todayCard(d) + `<h3>Expected decodes per hour (UTC) ${termHelp("decode")} · day, grey line ${termHelp("grey")} and night</h3>` + hourlyChart(d) +
-      `<h3>Expected signal strength (SNR) ${termHelp("snr")}</h3>` + snrChart(d) + "<h3>Hour in detail</h3>" + hourDetail(d) + "<h3>All hours</h3>" + table(d) + dataNote(d);
+      tiles(d) + todayCard(d) + '<div id="reach"></div>' + `<h3>Expected decodes per hour (UTC) ${termHelp("decode")} · day, grey line ${termHelp("grey")} and night</h3>` + hourlyChart(d) +
+      `<h3>Expected signal strength (SNR) ${termHelp("snr")}</h3>` + snrChart(d) + "<h3>Hour in detail</h3>" + '<div id="selected-hour">' + hourDetail(d) + '</div>' + "<h3>All hours</h3>" + table(d) + dataNote(d);
+    Reach.stop();
+    if ($("#reach")) Reach.mount($("#reach"), d, fc.hour, S.heardBy || [], hour => {
+      fc.hour = hour;
+      $("#selected-hour").innerHTML = hourDetail(d);
+      out.querySelectorAll(".fc-bar").forEach((bar,i) => bar.classList.toggle("sel", i === hour));
+      out.querySelectorAll("tr[data-h]").forEach(row => row.classList.toggle("cur", +row.dataset.h === hour));
+    });
     celebrate(d);
   }
 
