@@ -129,6 +129,55 @@ def make_app(engine):
         engine.push_status()
         return web.json_response({"files": out, "imported": engine.store.imported_summary()})
 
+    card_dir = os.path.join(engine.cfg["server"].get("data_dir", "."), "qsl-cards")
+
+    async def import_qsl(request):
+        files, cards = [], 0
+        if request.content_type.startswith("multipart/"):
+            reader = await request.multipart()
+            async for part in reader:
+                if not part.filename:
+                    continue
+                name = adif.card_name(part.filename)
+                if name:  # a card image the ADIF names in APP_HAMQSL_CARD
+                    os.makedirs(card_dir, exist_ok=True)
+                    with open(os.path.join(card_dir, name), "wb") as f:
+                        f.write(await part.read())
+                    cards += 1
+                else:
+                    files.append((part.filename, (await part.read()).decode("utf-8", "replace")))
+        else:
+            files.append((request.query.get("name") or "qsl.adi", await request.text()))
+        if not files:
+            raise ValueError("no ADIF file in the request")
+        out = []
+        for name, text in files:
+            recs = adif.parse(text)
+            every = request.query.get("all") == "1" or adif.looks_like_eqsl_inbox(text)
+            rows = [c for c in (adif.to_qsl(r, every) for r in recs) if c]
+            added, dupes, matched = engine.store.add_qsls(rows, name)
+            out.append({"file": name, "records": len(recs), "confirmations": len(rows),
+                        "added": added, "duplicates": dupes, "matched": matched})
+            engine.event("info", f"QSL import {name}: {added} confirmations added ({matched} matched to"
+                                 f" a QSO), {dupes} already known, {len(recs) - len(rows)} not a QSL")
+        return web.json_response({"files": out, "card_images": cards,
+                                  "summary": engine.store.qsl_summary()})
+
+    async def qsl_card(request):
+        name = adif.card_name(request.match_info["name"])
+        path = os.path.join(card_dir, name) if name else None
+        if not path or not os.path.isfile(path):
+            return web.json_response({"error": "no such card"}, status=404)
+        return web.FileResponse(path)
+
+    async def qsl_list(request):
+        return web.json_response(engine.store.qsl_summary())
+
+    async def qsl_delete(request):
+        n = engine.store.delete_qsls()
+        engine.event("info", f"Removed {n} QSL confirmations")
+        return web.json_response({"removed": n})
+
     async def import_list(request):
         return web.json_response(engine.store.imported_summary())
 
@@ -270,6 +319,10 @@ def make_app(engine):
     app.router.add_get("/api/log.adi", log_adi)
     app.router.add_post("/api/import/adif", import_adif)
     app.router.add_get("/api/import", import_list)
+    app.router.add_post("/api/import/qsl", import_qsl)
+    app.router.add_get("/api/qsl", qsl_list)
+    app.router.add_get("/api/qsl/card/{name}", qsl_card)
+    app.router.add_delete("/api/qsl", qsl_delete)
     app.router.add_delete("/api/import", import_delete)
     app.router.add_get("/api/heard", heard)
     app.router.add_get("/api/stats", stats)
