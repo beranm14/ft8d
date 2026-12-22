@@ -61,3 +61,29 @@ On the station laptop (tinkatron), as the ft8d user, with the git checkout that 
 The database migrates itself at start (new `tx.power_w`, `tx.power_src` columns, `spacewx` table). Optionally
 backfill: `python -m ft8d.wxarchive --db ~/.local/share/ft8d/ft8d.db`. numpy is already needed by ft8d.
 `retention_days` now defaults to 120 so the forecast has history; a `retention_days` in the real config.toml still wins.
+
+## Reading the great-circle map
+
+The cross marks the station locator (returned as latitude and longitude in
+`home`). North is up. Read the direction from the centre, then count rings
+of 5,000 km on World or 1,000 km on Europe. Distance between two points
+away from home is distorted, especially near the opposite side of Earth.
+
+Play steps through UTC hours. The colour scale stays fixed across the day.
+The SVG contains a locally rendered colour image interpolated between
+sector and distance centres, blended towards the inner ring mean at home.
+The pointer reads the original cell count. Continent names are available
+for leading regions only. SNR percentiles describe the whole band in that
+hour. The heat estimates incoming messages, not the chance of a contact.
+The solar direction in `hours[].sun.vector` uses local up, north and east
+components at half past the hour. Twilight spans ±6° of solar elevation.
+
+`today.dots` uses the latest decode with grid and SNR for each call on
+the selected band that UTC day. Shared locators can overlap. Pink diamonds
+use the separate last-hour PSK Reporter lookup. Neither observation layer
+is a replay. Toggle the layers to inspect the forecast underneath.
+
+`web/land.json` contains public-domain Natural Earth 1:110m land rings
+from world-atlas 2.0.2 land-110m.json, converted with topojson-client
+to longitude/latitude pairs rounded to 0.01°. See world-atlas-LICENSE.
+No external map service is used.

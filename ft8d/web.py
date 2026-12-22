@@ -14,7 +14,7 @@ from .bands import FT8_DIAL
 from .forecast import antennas
 
 log = logging.getLogger("ft8d.web")
-ASSETS = ("app.js", "style.css", "charts.js", "signals.js", "forecast.js")
+ASSETS = ("app.js", "style.css", "charts.js", "signals.js", "forecast.js", "reach.js", "help.js")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 
 

@@ -349,3 +349,11 @@ svg.polar { width: 100%; height: auto; } .fc-cell { fill: var(--accent); } .fc-r
 #country-results { max-height: 10em; overflow-y: auto; margin-top: 6px; }
 #country-selected button { color: var(--accent); }
 #country-query { min-width: 0; max-width: 100%; }
+.reach-controls {display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:.65rem; margin:.6rem 0}
+.reach-controls input[type=range] {flex:1; min-width:90px; max-width:320px}
+.reach-controls button[aria-pressed=true] {background:#21639a; color:white}
+.reach-controls label {font-size:.87rem}
+.reach-view svg {display:block; width:100%; max-width:660px; margin:auto; cursor:crosshair}
+.reach-info {text-align:center; min-height:2.8em; font-variant-numeric:tabular-nums}
+.reach-key {display:inline-block; width:5em; height:.8em; background:linear-gradient(90deg,#16344a,#ffb91c)}
+.reach-white {color:white; text-shadow:0 0 2px #091828}

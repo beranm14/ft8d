@@ -9,6 +9,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="help.css">
 </head>
 <body>
 <header class="top">
@@ -102,6 +103,7 @@
   <button data-tab="forecast">Forecast</button>
   <button data-tab="activity">Activity</button>
   <button data-tab="settings">Settings</button>
+  <a class="help-link" href="help.html" target="_blank" rel="noopener">Glossary</a>
 </nav>
 
 <main>
@@ -175,6 +177,11 @@
   </section>
 
   <section id="tab-forecast" class="tab">
+    <details class="read-guide">
+      <summary>How to read this tab</summary>
+      <p>Pick a band and look for tall bars. Each bar estimates how many FT8 messages you could read in an hour of listening. Five messages from one station count as five decodes. A QSO is a two-way contact.</p>
+      <p>The whiskers show the likely range. Green dots show your actual listening rate scaled to an hour. Select an hour in UTC to explore where signals may come from. The grey line marks twilight. <a class="help-link" href="help.html#grey" target="_blank" rel="noopener" title="Grey line · Twilight at sunrise or sunset">Glossary ↗</a></p>
+    </details>
     <div id="fc"></div>
   </section>
 
@@ -319,7 +326,9 @@
 <div id="toast" class="toast" role="status" hidden></div>
 <script src="app.js"></script>
 <script src="charts.js"></script>
+<script src="help.js"></script>
 <script src="signals.js"></script>
+<script src="reach.js"></script>
 <script src="forecast.js"></script>
 </body>
 </html>

@@ -42,7 +42,7 @@
     const cur = a.profiles.find((p) => p.key === prof);
     const ph = (v) => (v == null ? "auto" : v);
     const num = (k, label, step, placeholder, title) =>
-      `<label title="${esc(title)}">${label}<input type="number" step="${step}" data-k="${k}" value="${esc(fc.inp[k] ?? "")}" placeholder="${esc(placeholder)}"></label>`;
+      `<label title="${esc(title)}"><span>${label} ${["kp", "muf", "sfi", "limit"].includes(k) ? termHelp(k) : ""}</span><input type="number" step="${step}" data-k="${k}" value="${esc(fc.inp[k] ?? "")}" placeholder="${esc(placeholder)}"></label>`;
     const endfed = prof === a.default;
     const dt = fc.details;
     return `
@@ -80,9 +80,9 @@
     const nowH = Math.floor((now() - d.day) / HOUR), cur = d.hours[Math.min(23, Math.max(0, nowH))];
     const best = d.hours.reduce((a, h) => (h.decodes.mid > a.decodes.mid ? h : a), d.hours[0]);
     const far = Math.max(0, ...d.hours.map((h) => h.dist_max || 0));
-    const t = [[LEVELS[cur.level], `now (${String(cur.hour).padStart(2, "0")}Z)`], [day.toLocaleString(), "decodes expected today"],
-      [`${String(best.hour).padStart(2, "0")}:00Z`, "best hour"], [far ? km(far) : "—", "farthest expected"], [q.toFixed(0), "QSOs if you transmit"]];
-    return `<div class="tiles">${t.map(([v, k]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${esc(k)}</div></div>`).join("")}</div>`;
+    const t = [[LEVELS[cur.level], `now (${String(cur.hour).padStart(2, "0")}Z)`], [day.toLocaleString(), "decodes expected today", "decode"],
+      [`${String(best.hour).padStart(2, "0")}:00Z`, "best hour"], [far ? km(far) : "—", "farthest expected"], [q.toFixed(0), "QSOs if you transmit", "qso"]];
+    return `<div class="tiles">${t.map(([v, k, term]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${esc(k)} ${term ? termHelp(term) : ""}</div></div>`).join("")}</div>`;
   }
 
   const SUN = { day: "#f2cc60", grey: "#f0883e", night: "var(--line)" };
@@ -142,7 +142,7 @@
     for (const x of S.heardBy || []) {
       if (x.band !== d.band || x.az == null || !x.dist_km) continue;
       const [px, py] = pt(rad(x.dist_km), x.az);
-      s += `<circle class="fc-psk" cx="${px}" cy="${py}" r="3"><title>${x.call} heard you: ${x.dist_km} km${x.snr != null ? `, ${x.snr} dB` : ""} (PSK Reporter, last hour)</title></circle>`;
+      s += `<circle class="fc-psk" cx="${px}" cy="${py}" r="3"><title>${esc(x.call)} heard you: ${x.dist_km} km${x.snr != null ? `, ${x.snr} dB` : ""} (PSK Reporter, last hour)</title></circle>`;
     }
     return `<svg class="polar" viewBox="-145 -140 290 280" role="img" aria-label="Where the signals come from">${s}</svg>`;
   }
@@ -157,7 +157,7 @@
       <li>farthest ${h.dist_max ? km(h.dist_max) : "none expected"}</li>
       <li>about ${h.qsos} QSOs if you transmit</li>
       <li>sun: you ${h.sun.near}, far end ${h.sun.far || "?"}</li></ul>
-      ${(S.heardBy || []).some((x) => x.band === d.band && x.az != null) ? `<p class="dim small"><span class="fc-psk-key"></span> pink dots: stations that reported hearing you in the last hour (PSK Reporter)</p>` : ""}<p class="dim small">Where from (top regions):</p><ul class="fc-list">${regs || "<li class='dim'>nothing expected</li>"}</ul></div></div>`;
+      ${(S.heardBy || []).some((x) => x.band === d.band && x.az != null) ? `<p class="dim small"><span class="fc-psk-key"></span> pink dots: stations that reported hearing you in the last hour (PSK Reporter) ${termHelp("psk")}</p>` : ""}<p class="dim small">Where from (top regions):</p><ul class="fc-list">${regs || "<li class='dim'>nothing expected</li>"}</ul></div></div>`;
   }
 
   function table(d) {
@@ -192,7 +192,7 @@
 
   function dataNote(d) {
     const c = d.calibration;
-    return `<p class="dim small">Model: ${esc(d.model)}${d.physics ? " (history plus VOACAP physics)" : " (history only)"}, from ${d.data.listened_hours} listened hours over ${d.data.days} days (${d.data.samples} band-hours). ` +
+    return `<p class="dim small">Model: ${esc(d.model)}${d.physics ? ` (history plus VOACAP physics) ${termHelp("voacap")}` : " (history only)"}, from ${d.data.listened_hours} listened hours over ${d.data.days} days (${d.data.samples} band-hours). ` +
       `${c ? `Calibrated on ${c.band_hours} band-hours of ${d.band}.` : `${d.band} has not been listened to yet: physics only, treat with care.`} ` +
       `Solar flux ${d.inputs.sfi ?? "?"}, sunspot number about ${d.ssn ?? "?"}, Kp ${d.inputs.kp ?? "?"}${d.inputs.muf ? `, MUF ${d.inputs.muf} MHz` : ""}. ` +
       `${d.shift_db.rx ? `Antenna effect vs the wire: ${d.shift_db.rx > 0 ? "+" : ""}${d.shift_db.rx} dB receive, ${d.shift_db.tx > 0 ? "+" : ""}${d.shift_db.tx} dB transmit (power included).` : ""}</p>`;
@@ -204,8 +204,15 @@
     const out = $("#fc-out");
     out.innerHTML = !d.usable ? `<p class="empty">This antenna can't be used on ${esc(d.band)}.</p>` :
       !d.data.samples ? `<p class="empty">No history on ${esc(d.band)} yet. Let the station listen on this band for a few hours and the forecast fills in.</p>` :
-      tiles(d) + todayCard(d) + "<h3>Expected decodes per hour (UTC), you and the far end</h3>" + hourlyChart(d) +
-      "<h3>Expected signal strength</h3>" + snrChart(d) + "<h3>Hour in detail</h3>" + hourDetail(d) + "<h3>All hours</h3>" + table(d) + dataNote(d);
+      tiles(d) + todayCard(d) + '<div id="reach"></div>' + `<h3>Expected decodes per hour (UTC) ${termHelp("decode")} · day, grey line ${termHelp("grey")} and night</h3>` + hourlyChart(d) +
+      `<h3>Expected signal strength (SNR) ${termHelp("snr")}</h3>` + snrChart(d) + "<h3>Hour in detail</h3>" + '<div id="selected-hour">' + hourDetail(d) + '</div>' + "<h3>All hours</h3>" + table(d) + dataNote(d);
+    Reach.stop();
+    if ($("#reach")) Reach.mount($("#reach"), d, fc.hour, S.heardBy || [], hour => {
+      fc.hour = hour;
+      $("#selected-hour").innerHTML = hourDetail(d);
+      out.querySelectorAll(".fc-bar").forEach((bar,i) => bar.classList.toggle("sel", i === hour));
+      out.querySelectorAll("tr[data-h]").forEach(row => row.classList.toggle("cur", +row.dataset.h === hour));
+    });
     celebrate(d);
   }
 

@@ -183,7 +183,7 @@
       out.push(["Geomagnetic activity (Kp)", Charts.wrap(f, Charts.bars(f, kp.map((p) => [p[0] + 5400, p[1]]),
         Math.max(1, (Charts.W - 54) / (span / 10800) - 0.5), "ch-bar ch-bar3", (p) => `${fmtDayHM(p[0] - 5400)}: Kp ${p[1]}`), "Kp")]);
     }
-    return out.map(([t, svg]) => `<h3>${esc(t)}</h3>${svg}`).join("");
+    return out.map(([t, svg]) => `<h3>${esc(t)} ${t.includes("(Kp)") ? termHelp("kp") : ""}</h3>${svg}`).join("");
   }
 
   function summary(j) {
@@ -191,14 +191,14 @@
     const dec = hr.reduce((a, r) => a + r.decodes, 0);
     const best = Math.max(-99, ...hr.map((r) => r.snr_best ?? -99));
     const far = Math.max(0, ...hr.map((r) => r.dist_max || 0));
-    const tiles = [[dec.toLocaleString(), "decodes"], [hr.reduce((a, r) => a + r.stations, 0).toLocaleString(), "station-hours"],
-      [best > -99 ? fmtSnr(best) + " dB" : "—", "best SNR"], [far ? km(far) : "—", "longest distance"]];
-    return `<div class="tiles">${tiles.map(([v, k]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${esc(k)}</div></div>`).join("")}</div>`;
+    const tiles = [[dec.toLocaleString(), "decodes", "decode"], [hr.reduce((a, r) => a + r.stations, 0).toLocaleString(), "station-hours"],
+      [best > -99 ? fmtSnr(best) + " dB" : "—", "best SNR", "snr"], [far ? km(far) : "—", "longest distance"]];
+    return `<div class="tiles">${tiles.map(([v, k, term]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${esc(k)} ${term ? termHelp(term) : ""}</div></div>`).join("")}</div>`;
   }
 
   function renderControls() {
     $("#sg-band").innerHTML = ["", ...sg.knownBands].map((b) =>
-      `<button type="button" data-b="${esc(b)}" class="${b === sg.band ? "active" : ""}">${b || "All bands"}</button>`).join("");
+      `<button type="button" data-b="${esc(b)}" class="${b === sg.band ? "active" : ""}">${b || "All bands"}</button>`).join("") + termHelp("band");
     $("#sg-cont").innerHTML = CONTS.map(([c, n]) =>
       `<button type="button" data-c="${c}" class="${sg.conts.has(c) ? "active" : ""}" title="${esc(n)}">${c === "?" ? "no grid" : c}</button>`).join("");
   }
@@ -208,7 +208,7 @@
     for (const b of Object.keys(j.hist)) if (!sg.knownBands.includes(b)) sg.knownBands.push(b);
     sg.knownBands.sort(byBand);
     renderControls();
-    $("#sg-out").innerHTML = summary(j) + `<h3>Signal strength of stations heard</h3>${histChart(j)}` + hourlyCharts(j);
+    $("#sg-out").innerHTML = summary(j) + `<h3>Signal strength of stations heard (SNR) ${termHelp("snr")}</h3>${histChart(j)}` + hourlyCharts(j);
   }
 
   async function loadSignals() {
