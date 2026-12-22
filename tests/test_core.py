@@ -20,6 +20,8 @@ from ft8d.message import parse, qso_message
 from ft8d.sequencer import Sequencer
 from ft8d.store import Store
 
+CTY_PATH = os.path.join(os.path.dirname(__file__), "data", "cty.dat")
+
 
 class MessageTests(unittest.TestCase):
     def test_cq(self):
@@ -68,7 +70,7 @@ class GeoCtyTests(unittest.TestCase):
         self.assertIsNone(grid_to_latlon("RR73x"))
 
     def test_cty(self):
-        c = Cty()
+        c = Cty(CTY_PATH)
         self.assertEqual(c.lookup("PA9XYZ").name, "Netherlands")
         self.assertEqual(c.lookup("I/PA9XYZ").name, "Italy")
         self.assertEqual(c.lookup("PA9XYZ/P").name, "Netherlands")
@@ -162,7 +164,7 @@ class SequencerTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.store = Store(os.path.join(self.tmp, "t.db"))
         self.logged = []
-        self.seq = Sequencer(_cfg(), self.store, Cty(), FreqPicker(),
+        self.seq = Sequencer(_cfg(), self.store, Cty(CTY_PATH), FreqPicker(),
                              on_log=lambda q: (self.store.add_qso(q), self.logged.append(q)))
 
     def test_disarmed_never_transmits(self):
@@ -698,7 +700,7 @@ QFT8_STYLE = """qFT8 ADIF Export (qFT8.com)
 class AdifImportTests(unittest.TestCase):
     def setUp(self):
         self.store = Store(os.path.join(tempfile.mkdtemp(), "t.db"))
-        self.cty = Cty()
+        self.cty = Cty(CTY_PATH)
 
     def rows(self, text=QFT8_STYLE):
         return [q for q in (adif.to_qso(r, self.cty, grid_to_latlon("JO22DB")) for r in adif.parse(text)) if q]
