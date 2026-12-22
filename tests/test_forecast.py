@@ -336,6 +336,23 @@ class ServiceTests(unittest.TestCase):
         self.assertLess(low["hours"][h]["decodes"]["mid"], free["hours"][h]["decodes"]["mid"])
         self.assertEqual(low["hours"][(h + 6) % 24]["decodes"], free["hours"][(h + 6) % 24]["decodes"])
 
+    def test_map_latest_located_decode_per_call(self):
+        db = self.store.db
+        d = self.svc.forecast("20m")
+        self.assertEqual(d["home"], self.svc.my_ll)
+        self.assertEqual(self.svc.today("20m", d)["dots"], [])
+        put_decodes(db, DAY0 - 15, "20m", 1, call="OLD")
+        put_decodes(db, DAY0, "20m", 2)
+        put_decodes(db, DAY0 + 30, "20m", 1, snr=0, grid="JO71CB")
+        put_decodes(db, DAY0 + 45, "20m", 1, grid="RR73")
+        put_decodes(db, DAY0 + 60, "20m", 1, grid=None)
+        put_decodes(db, DAY0 + 75, "40m", 1)
+        put_decodes(db, DAY0 + 86400, "20m", 1)
+        dots = self.svc.today("20m", d)["dots"]
+        self.assertEqual(len(dots), 2)
+        self.assertEqual(dots[0]["call"], "DL1X1")
+        self.assertEqual(dots[1], {"call": "DL1X0", "snr": 0, "az": 0, "dist_km": 111})
+
     def test_today_so_far_and_celebration_flags(self):
         d = self.fc()
         put_decodes(self.store.db, DAY0 + 12 * 3600, "20m", 3000, snr=2, dist=15000, grid="JO80")

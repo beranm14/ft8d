@@ -7,7 +7,7 @@ import time
 import numpy as np
 
 from ..bands import FT8_DIAL
-from ..geo import grid_to_latlon
+from ..geo import bearing_deg, distance_km, grid_to_latlon, is_grid
 from . import antennas, data, sun
 from .cells import N_CELLS, RINGS_KM, cell_name
 from .models import Blend, Empirical, FT8_LIMIT_DB, Mix, _cells_dist_max
@@ -218,7 +218,8 @@ class ForecastService:
                 "dist_max": dist,
                 "qsos": round(rate * rho_b * (mult_tx / mult_rx if mult_rx else 1.0), 1),
                 "regions": regions, "cells": [round(v, 2) for v in cells],
-                "sun": {"near": sun.state(*self.my_ll, t + 1800),
+                "sun": {"vector": sun.local_vector(self.my_ll, t + 1800),
+                        "near": sun.state(*self.my_ll, t + 1800),
                         "far": sun.state(*far["ll"], t + 1800) if far else None},
                 "n_eff": None if pred.n_eff is None else round(pred.n_eff, 1)})
         return {"band": band, "day": d0, "now": int(now), "usable": usable, "model": self.info.get("model"),
@@ -229,7 +230,7 @@ class ForecastService:
                 "data": {k: self.info[k] for k in ("samples", "days", "listened_hours")},
                 "calibration": self.info.get("calibration", {}).get(band),
                 "physics": self.physics is not None and band in self.physics.bands,
-                "hours": hours}
+                "home": self.my_ll, "hours": hours}
 
     def _muf_penalty(self, freq, muf, t, now):
         if muf is None or freq <= muf:
@@ -252,6 +253,20 @@ class ForecastService:
             out.append({"cell": c, "label": cell_name(c), "continent": name, "decodes": round(cells[c], 1),
                         "share": round(cells[c] / tot, 3), "ll": sun.destination(self.my_ll, s * 45.0, RINGS_KM[r])})
         return out
+
+    def _dots(self, band, day):
+        """Latest located decode per station on this band and UTC day."""
+        dots = {}
+        for call, grid, snr in self.store.db.execute(
+                "SELECT from_call, grid, snr FROM decodes WHERE slot >= ? AND slot < ? AND band = ?"
+                " AND grid IS NOT NULL AND snr IS NOT NULL ORDER BY slot DESC, id DESC",
+                (day, day + 86400, band)):
+            if not call or call in dots or not is_grid(grid):
+                continue
+            ll = grid_to_latlon(grid)
+            dots[call] = {"call": call, "snr": snr, "az": round(bearing_deg(self.my_ll, ll), 2),
+                          "dist_km": round(distance_km(self.my_ll, ll))}
+        return list(reversed(dots.values()))
 
     def today(self, band, fc):
         """Observed per hour of the forecast's day, and how it compares with the forecast."""
@@ -289,6 +304,7 @@ class ForecastService:
             beats.append("distance")
         if best is not None and fc_best > -99 and best >= fc_best + 3:
             beats.append("snr")
+        out["dots"] = self._dots(band, d0)
         out["beats"] = beats
         return out
 
