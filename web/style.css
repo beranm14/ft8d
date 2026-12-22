@@ -344,3 +344,8 @@ svg.polar { width: 100%; height: auto; } .fc-cell { fill: var(--accent); } .fc-r
 .confetti i { position: absolute; top: -12px; width: 8px; height: 12px; border-radius: 2px; animation: fall 2.6s ease-in forwards; }
 @keyframes fall { to { transform: translateY(105vh) rotate(540deg); opacity: .8; } }
 @media (prefers-reduced-motion: reduce) { .confetti { display: none; } }
+
+.dec .hunt-reason { grid-column: 3 / -1; margin-top: -5px; font-size: 12px; color: var(--muted); }
+#country-results { max-height: 10em; overflow-y: auto; margin-top: 6px; }
+#country-selected button { color: var(--accent); }
+#country-query { min-width: 0; max-width: 100%; }

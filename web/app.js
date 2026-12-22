@@ -158,7 +158,7 @@ function onStatus(st) {
   document.title = `${st.callsign} ${st.band} · FT8 Station`;
   $$(".seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === st.mode));
   $$(".seg button").forEach((b) => b.setAttribute("aria-checked", b.dataset.mode === st.mode));
-  const hint = { hunt: `Answers CQs by itself (${filterLabel(st.hunt_filter)}, SNR ≥ ${st.hunt_min_snr}) and completes the QSO.` };
+  const hint = { hunt: `Answers CQs by itself (${st.hunt_dupes && st.hunt_filter === "new_band" ? "including repeats" : filterLabel(st.hunt_filter)}, ${st.hunt_order === "farthest" && st.hunt_ignore_snr ? "any SNR" : `SNR ≥ ${st.hunt_min_snr}`}) and completes the QSO.` };
   $("#mode-hint").textContent = (hint[st.mode] || MODE_HINT[st.mode]) + (st.tx_enabled || st.mode === "monitor" ? "" : " Arm TX to start.");
   const arm = $("#arm");
   arm.checked = st.tx_enabled;
@@ -459,7 +459,8 @@ function decodeRow(d, slot) {
   const meta = [d.country, km(d.dist_km)].filter(Boolean).join(" · ");
   return `<div class="${cls.join(" ")}" data-slot="${slot}" data-freq="${d.freq}" data-text="${esc(d.text)}">
     <span class="snr mono ${snrClass(d.snr)}">${fmtSnr(d.snr)}</span><span class="freq mono">${d.freq}</span>
-    <span class="txt">${esc(d.text)}${d.ap ? ` <span class="dim small">${esc(d.ap)}</span>` : ""}${badges}</span><span class="meta">${esc(meta)}</span></div>`;
+    <span class="txt">${esc(d.text)}${d.ap ? ` <span class="dim small">${esc(d.ap)}</span>` : ""}${badges}</span><span class="meta">${esc(meta)}</span>
+    ${d.hunt_reason ? `<span class="hunt-reason">${esc(d.hunt_reason)}</span>` : ""}</div>`;
 }
 $("#slots").addEventListener("click", (e) => {
   const row = e.target.closest(".dec[data-slot]");
@@ -480,6 +481,7 @@ function openDecode(d, slot) {
     ["Slot", `${hms(slot)}Z (${parity(slot) ? "odd" : "even"}), ${d.band}`],
     ["Status", d.worked ? `worked on ${d.band}` : d.new_entity ? "new DXCC" : d.new_entity_band ? `new DXCC on ${d.band}` : "not worked on this band"],
   ];
+  if (d.hunt_reason) info.push(["Hunt", d.hunt_reason]);
   $("#dd-info").innerHTML = info.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
   const btn = $("#dd-callbtn");
   const can = d.from && st && st.tx_allowed && st.radio.connected;
@@ -741,9 +743,64 @@ function renderEvents() {
 }
 
 /* ---------- settings ---------- */
+const huntFlags = ["hunt_ignore_snr", "hunt_skip_today", "hunt_directed", "hunt_busy", "hunt_open"];
+const huntModes = ["hunt_order", "hunt_first", "hunt_country_mode", "hunt_continent_mode"];
+const continents = { AF: "Africa", AN: "Antarctica", AS: "Asia", EU: "Europe", NA: "North America", OC: "Oceania", SA: "South America" };
+$("#hunt-continents").innerHTML = Object.entries(continents).map(([code, name]) =>
+  `<label><input type="checkbox" name="hunt_continents" value="${code}"> ${name}</label>`).join("");
+
+let countries = [], selectedCountries = new Set();
+const countryQuery = $("#country-query");
+function renderCountries() {
+  const query = countryQuery.value.trim().toLowerCase();
+  const button = (name, remove) =>
+    `<button type="button" data-country="${esc(name)}" aria-label="${remove ? "Remove" : "Add"} ${esc(name)}">${esc(name)} ${remove ? "×" : "+"}</button>`;
+  $("#country-selected").innerHTML = [...selectedCountries].sort().map(name => button(name, true)).join("");
+  const matches = countries.filter(name => !selectedCountries.has(name) && name.toLowerCase().includes(query));
+  $("#country-results").innerHTML = matches.map(name => button(name, false)).join("") ||
+    (countries.length ? "No more matches" : "Country list unavailable");
+}
+S.loaders.settings = async () => {
+  try {
+    countries = (await api("/api/countries")).sort();
+    renderCountries();
+  } catch (e) { toast(e.message, true); }
+};
+countryQuery.addEventListener("input", renderCountries);
+countryQuery.addEventListener("keydown", e => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    $("#country-results button:only-child")?.click();
+  }
+});
+$("#settings").addEventListener("click", e => {
+  const name = e.target.dataset.country;
+  if (!name) return;
+  if (!selectedCountries.delete(name)) selectedCountries.add(name);
+  $("#settings").dataset.dirty = "1";
+  renderCountries();
+  countryQuery.focus();
+});
+function updateSnr(f) {
+  f.hunt_ignore_snr.disabled = f.hunt_order.value !== "farthest";
+  f.hunt_min_snr.disabled = !f.hunt_ignore_snr.disabled && f.hunt_ignore_snr.checked;
+}
+$("#settings").addEventListener("change", e => updateSnr(e.currentTarget));
 function fillSettings(st) {
   const f = $("#settings");
   f.hunt_filter.value = st.hunt_filter;
+  for (const key of huntFlags) f[key].checked = !!st[key];
+  for (const key of huntModes) f[key].value = st[key] || f[key].options[0].value;
+  f.hunt_min_km.value = st.hunt_min_km || 0;
+  f.hunt_daily_limit.value = st.hunt_daily_limit || 0;
+  f.skip_band.checked = !st.hunt_dupes;
+  updateSnr(f);
+  for (const input of f.hunt_continents) input.checked = (st.hunt_continents || []).includes(input.value);
+  const names = st.hunt_countries || [];
+  if (names.length !== selectedCountries.size || names.some(name => !selectedCountries.has(name))) {
+    selectedCountries = new Set(names);
+    renderCountries();
+  }
   f.hunt_min_snr.value = st.hunt_min_snr;
   f.cq_modifier.value = st.cq_modifier || "";
   f.max_tries.value = st.max_tries || 5;
@@ -754,7 +811,9 @@ function fillSettings(st) {
   f.waterfall.checked = S.waterfall;
   $("#hop-bands").innerHTML = st.bands.map((b) => `<label><input type="checkbox" name="hop" value="${b}" ${st.hop.includes(b) ? "checked" : ""}> ${b}</label>`).join("");
 }
-$("#settings").addEventListener("input", () => ($("#settings").dataset.dirty = "1"));
+$("#settings").addEventListener("input", e => {
+  if (e.target !== countryQuery) e.currentTarget.dataset.dirty = "1";
+});
 $("#settings").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
@@ -763,7 +822,12 @@ $("#settings").addEventListener("submit", async (e) => {
     hunt_filter: f.hunt_filter.value, hunt_min_snr: +f.hunt_min_snr.value, cq_modifier: f.cq_modifier.value.trim(),
     max_tries: +f.max_tries.value, hop: $$("input[name=hop]:checked", f).map((x) => x.value), hop_minutes: +f.hop_minutes.value,
     hop_mode: f.hop_mode.value,
+    hunt_min_km: +f.hunt_min_km.value, hunt_daily_limit: +f.hunt_daily_limit.value,
+    hunt_dupes: !f.skip_band.checked, hunt_countries: [...selectedCountries],
+    hunt_continents: $$("input[name=hunt_continents]:checked", f).map(x => x.value),
   };
+  for (const key of huntModes) values[key] = f[key].value;
+  for (const key of huntFlags) values[key] = f[key].checked;
   const ok = (await control({ action: "settings", values })) &&
     (await control({ action: "tx_freq", freq: f.txf_mode.value === "fixed" ? +f.tx_freq.value : 0 }));
   if (ok) { delete f.dataset.dirty; toast("Saved"); }

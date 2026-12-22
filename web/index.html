@@ -188,7 +188,7 @@
         <legend>Hunt</legend>
         <label>Answer CQs from
           <select name="hunt_filter">
-            <option value="new_band">stations not worked on this band</option>
+            <option value="new_band">all stations passing the limits below</option>
             <option value="new_call">stations never worked</option>
             <option value="new_grid">new grid squares on this band</option>
             <option value="new_dxcc_band">new DXCC on this band</option>
@@ -196,6 +196,51 @@
           </select>
         </label>
         <label>Minimum SNR <input name="hunt_min_snr" type="number" min="-30" max="30" step="1"></label>
+        <label>Order
+          <select name="hunt_order">
+            <option value="normal">Default score</option>
+            <option value="farthest">Most distant first</option>
+          </select>
+        </label>
+        <label class="row"><input type="checkbox" name="hunt_ignore_snr"> Ignore minimum SNR when hunting the farthest</label>
+        <label>Minimum distance <input name="hunt_min_km" type="number" min="0" max="20040"> km</label>
+        <label>Give priority to
+          <select name="hunt_first">
+            <option value="normal">No extra priority</option>
+            <option value="dxcc">New DXCC entities</option>
+            <option value="grid">New grid squares</option>
+            <option value="band">Stations new on this band</option>
+          </select>
+        </label>
+        <label class="row"><input type="checkbox" name="hunt_open"> Prefer paths the forecast says are open now</label>
+      </fieldset>
+      <fieldset>
+        <legend>Hunt limits</legend>
+        <label>Contacts per country per UTC day <input type="number" name="hunt_daily_limit" min="0" max="999"> (0 for unlimited)</label>
+        <label class="row"><input type="checkbox" name="skip_band"> Skip stations worked on this band</label>
+        <label class="row"><input type="checkbox" name="hunt_skip_today"> Skip stations worked today (UTC)</label>
+        <label class="row"><input type="checkbox" name="hunt_directed"> Answer directed CQs only when they include us</label>
+        <label class="row"><input type="checkbox" name="hunt_busy"> Skip stations answering someone else</label>
+      </fieldset>
+      <fieldset>
+        <legend>Hunt regions</legend>
+        <label>Continents
+          <select name="hunt_continent_mode">
+            <option value="avoid">Avoid selected</option>
+            <option value="only">Call only selected</option>
+            <option value="prefer">Prefer selected</option>
+          </select>
+        </label>
+        <div class="hop" id="hunt-continents"></div>
+        <label>Countries
+          <select name="hunt_country_mode">
+            <option value="block">Block selected</option>
+            <option value="only">Call only selected</option>
+          </select>
+        </label>
+        <label>Find a country <input type="search" id="country-query" autocomplete="off"></label>
+        <div class="hop" id="country-selected"></div>
+        <div class="hop" id="country-results"></div>
       </fieldset>
       <fieldset>
         <legend>CQ</legend>
