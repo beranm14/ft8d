@@ -96,3 +96,36 @@ class HuntTests(unittest.TestCase):
         self.seq.open_cells["20m", 0] = cells
         self.assertIs(self.choose(), self.near)
         self.assertIn("forecast", self.seq.reasons[id(self.near)])
+
+
+class HuntApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_settings(self):
+        import tempfile
+        from aiohttp.test_utils import TestClient, TestServer
+        from ft8d.engine import Engine
+        from ft8d.web import make_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _cfg()
+            cfg["server"]["data_dir"] = tmp
+            cfg["radio"]["backend"] = "none"
+            cfg["decoder"]["jt9"] = "unused"
+            engine = Engine(cfg)
+            self.addCleanup(engine.store.db.close)
+            engine.cty = engine.seq.cty = Cty(Path(__file__).parent / "data/cty.dat")
+            async with TestClient(TestServer(make_app(engine))) as client:
+                countries = await (await client.get("/api/countries")).json()
+                self.assertIn("Germany", countries)
+                values = dict(hunt_order="farthest", hunt_min_km=1500, hunt_countries=["Germany"],
+                              hunt_continents=["EU"], hunt_country_mode="only", hunt_continent_mode="prefer",
+                              hunt_first="grid", hunt_daily_limit=2, hunt_open=True, hunt_skip_today=True,
+                              hunt_busy=True, hunt_directed=True, hunt_dupes=True, hunt_ignore_snr=True)
+                cmd = dict(action="settings", values=values)
+                response = await client.post("/api/control", json=cmd)
+                self.assertEqual(response.status, 200)
+                status = (await response.json())["status"]
+                self.assertEqual({key: status[key] for key in values}, values)
+                for bad in (dict(hunt_min_km=-1), dict(hunt_countries=["unknown"]), dict(hunt_busy="false"),
+                            dict(hunt_first="bad"), dict(hunt_continents=["XX"])):
+                    cmd["values"] = bad
+                    self.assertEqual((await client.post("/api/control", json=cmd)).status, 400)
