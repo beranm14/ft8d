@@ -332,14 +332,49 @@ class Sequencer:
             score += dist / 100.0
         return score, ent
 
+    def _load_day(self):
+        a = self.cfg["auto"]
+        if a.get("hunt_daily_limit") or a.get("hunt_skip_today"):
+            self.day_calls, self.day_entities = self.store.worked_day(self.now)
+
+    def _hunt_exclusion(self, call, ent):
+        a = self.cfg["auto"]
+        if a.get("hunt_busy") and call in self.busy_calls:
+            return "answering another station"
+        if a.get("hunt_skip_today") and call in self.day_calls:
+            return "already worked today"
+        countries = a.get("hunt_countries")
+        continents = a.get("hunt_continents")
+        mode = a.get("hunt_continent_mode", "avoid")
+        limit = a.get("hunt_daily_limit")
+        if not ent and (countries or limit or (continents and mode != "prefer")):
+            return "unknown country"
+        if countries:
+            only = a.get("hunt_country_mode") == "only"
+            if (ent.name in countries) != only:
+                return "outside country list" if only else "country on blocklist"
+        matches = bool(ent and continents and ent.cont in continents)
+        if continents and mode != "prefer" and matches != (mode == "only"):
+            return "continent excluded"
+        if limit and self.day_entities[ent.prefix] >= limit:
+            return "daily country limit"
+        return None
+
     def _best_caller(self, band):
+        if self.mode == "hunt":
+            self._load_day()
         best, best_s = None, None
         for d in self.callers:
             self.reasons[id(d)] = "Skipped: lower caller priority"
             call = bare(d.msg.frm)
             if self.qso and call == self.qso.call:
                 continue
-            s, _ = self._score(call, d.msg.grid, d.snr, band)
+            s, ent = self._score(call, d.msg.grid, d.snr, band)
+            if self.mode == "hunt":
+                excluded = self._hunt_exclusion(call, ent)
+                if excluded:
+                    self.reasons[id(d)] = "Skipped: " + excluded
+                    continue
             if best_s is None or s > best_s:
                 best, best_s = d, s
         if best:
@@ -367,13 +402,9 @@ class Sequencer:
         far = a.get("hunt_order") == "farthest"
         if not call or "..." in call or call == self.me:
             return None, "unknown or own call"
-        if a.get("hunt_busy") and call in self.busy_calls:
-            return None, "answering another station"
-        if a.get("hunt_skip_today") and call in self.day_calls:
-            return None, "already worked today"
         if call in self.cooldown:
             return None, "retry cooldown"
-        if d.snr < a.get("hunt_min_snr", -20) and not (far and a.get("hunt_ignore_snr")):
+        if d.snr < int(a.get("hunt_min_snr", -20)) and not (far and a.get("hunt_ignore_snr")):
             return None, "below minimum SNR"
         if not self.cq_acceptable(d):
             return None, "directed CQ outside target"
@@ -386,21 +417,9 @@ class Sequencer:
         if minimum and km < minimum:
             return None, "below minimum distance"
         score, ent = self._score(call, d.msg.grid, d.snr, band)
-        countries = a.get("hunt_countries")
-        continents = a.get("hunt_continents")
-        mode = a.get("hunt_continent_mode", "avoid")
-        limit = a.get("hunt_daily_limit")
-        if not ent and (countries or limit or (continents and mode != "prefer")):
-            return None, "unknown country"
-        if countries:
-            only = a.get("hunt_country_mode") == "only"
-            if (ent.name in countries) != only:
-                return None, "outside country list" if only else "country on blocklist"
-        matches = bool(ent and continents and ent.cont in continents)
-        if continents and mode != "prefer" and matches != (mode == "only"):
-            return None, "continent excluded"
-        if limit and self.day_entities[ent.prefix] >= limit:
-            return None, "daily country limit"
+        excluded = self._hunt_exclusion(call, ent)
+        if excluded:
+            return None, excluded
         filt = a.get("hunt_filter")
         if filt == "new_dxcc" and (not ent or self.store.worked_entity(ent.prefix)):
             return None, "no new DXCC"
@@ -414,7 +433,8 @@ class Sequencer:
         new = bool((first == "dxcc" and ent and not self.store.worked_entity(ent.prefix))
                    or (first == "grid" and d.msg.grid and not self.store.worked_square(d.msg.grid))
                    or (first == "band" and not self.store.worked(call, band)))
-        preferred = matches and mode == "prefer"
+        preferred = bool(ent and a.get("hunt_continent_mode") == "prefer"
+                         and ent.cont in a.get("hunt_continents", []))
         opening = 0
         if a.get("hunt_open") and km is not None:
             cells = self.open_cells.get((band, int(self.now // 3600)))
@@ -434,9 +454,7 @@ class Sequencer:
         return (new, preferred, opening, km if far else 0, score), ", ".join(parts)
 
     def _best_cq(self, band):
-        a = self.cfg["auto"]
-        if a.get("hunt_daily_limit") or a.get("hunt_skip_today"):
-            self.day_calls, self.day_entities = self.store.worked_day(self.now)
+        self._load_day()
         best, best_rank = None, None
         for d in self.cqs:
             rank, why = self._rank_cq(d, band)

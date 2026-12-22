@@ -47,6 +47,12 @@ class HuntTests(unittest.TestCase):
         self.a.update(hunt_continent_mode="only")
         self.assertIs(self.choose(), self.far)
 
+    def test_direct_caller_cannot_bypass_block(self):
+        self.a.update(hunt_countries=["Germany"])
+        caller = FakeDecode(0, "OK1ABC DL1ABC JO60")
+        self.assertIsNone(self.seq.on_decodes(0, [caller], "20m"))
+        self.assertIn("blocklist", self.seq.reasons[id(caller)])
+
     def test_daily(self):
         self.seq.now = 86405
         self.store.db.execute("INSERT INTO qsos(start,call,prefix) VALUES(86400,'DL1ABC','DL')")
@@ -129,3 +135,36 @@ class HuntApiTests(unittest.IsolatedAsyncioTestCase):
                             dict(hunt_first="bad"), dict(hunt_continents=["XX"])):
                     cmd["values"] = bad
                     self.assertEqual((await client.post("/api/control", json=cmd)).status, 400)
+
+    async def test_live_decisions(self):
+        import tempfile
+        from unittest.mock import AsyncMock, Mock
+        from ft8d.codec import Decode
+        from ft8d.engine import Engine
+        from ft8d.message import parse
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _cfg()
+            cfg["server"]["data_dir"] = tmp
+            cfg["radio"]["backend"] = "none"
+            cfg["decoder"]["jt9"] = "unused"
+            cfg["auto"].update(mode="hunt", hunt_countries=["Germany"])
+            engine = Engine(cfg)
+            self.addCleanup(engine.store.db.close)
+            engine.cty = engine.seq.cty = Cty(Path(__file__).parent / "data/cty.dat")
+            engine.seq.tx_enabled = True
+            engine.band = "20m"
+            engine.fast_depth = 0
+            engine.schedule = Mock()
+            engine.audio.slot_audio = AsyncMock(return_value=[])
+            rows = [Decode(0, -10, 0, 1200, text, msg=parse(text))
+                    for text in ("CQ DL1ABC JO60", "CQ K1ABC FN31", "CQ JA1ABC PM95")]
+            rows[-1].ap = "?"
+            engine.decoder.decode = AsyncMock(return_value=rows)
+            await engine._process(0)
+            engine.schedule.assert_called_once()
+            self.assertIn("K1ABC", engine.schedule.call_args.args[0].text)
+            reasons = [d["hunt_reason"] for d in engine.snapshot()["slots"][0]["decodes"]]
+            self.assertIn("blocklist", reasons[0])
+            self.assertIn("Chosen", reasons[1])
+            self.assertIn("uncertain", reasons[2])
