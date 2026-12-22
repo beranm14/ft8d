@@ -77,6 +77,9 @@ def make_app(engine):
 
     app.on_shutdown.append(close_clients)
 
+    async def countries(request):
+        return web.json_response(engine.cty.countries())
+
     async def state(request):
         return web.json_response(engine.snapshot())
 
@@ -272,6 +275,7 @@ def make_app(engine):
     app.router.add_get("/api/stats", stats)
     app.router.add_get("/api/signals", signals)
     app.router.add_get("/api/signals/timeline", signals_timeline)
+    app.router.add_get("/api/countries", countries)
     app.router.add_get("/api/forecast", forecast)
     app.router.add_get("/api/antennas", antennas_list)
     app.router.add_get("/api/events", events)

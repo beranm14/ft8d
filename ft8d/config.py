@@ -4,6 +4,15 @@ import copy
 import os
 import tomllib
 
+HUNT_DEFAULTS = {
+    "hunt_order": "normal", "hunt_min_km": 0, "hunt_ignore_snr": False,
+    "hunt_country_mode": "block", "hunt_countries": [],
+    "hunt_continent_mode": "avoid", "hunt_continents": [],
+    "hunt_first": "normal", "hunt_daily_limit": 0, "hunt_skip_today": False,
+    "hunt_directed": False, "hunt_open": False, "hunt_busy": False,
+    "hunt_dupes": False,
+}
+
 DEFAULTS = {
     "station": {
         "callsign": "N0CALL",
@@ -66,7 +75,7 @@ DEFAULTS = {
         "cq_pause_min": 10,
         "hunt_filter": "new_band",   # new_band | new_call | new_grid | new_dxcc_band | new_dxcc
         "hunt_min_snr": -20,
-        "hunt_dupes": False,
+        **HUNT_DEFAULTS,
         "hunt_cq_mods": ["POTA", "SOTA", "WWFF", "IOTA", "QRP"],
         "hunt_retry_min": 15,
         "operator_timeout_min": 0,   # disarm TX if no client has been seen for this long (0 = off)

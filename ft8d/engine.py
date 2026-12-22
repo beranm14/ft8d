@@ -16,6 +16,7 @@ from . import __version__
 from .audio import Capture, Player
 from .bands import FT8_DIAL, band_of
 from .codec import Decoder, EncodeError, encode
+from .config import HUNT_DEFAULTS
 from .cty import Cty
 from .dsp import FT8_TX_OFFSET_S, WATERFALL_HZ, Listener, Meter, ft8_waveform, waterfall_bytes
 from .freqpick import FreqPicker
@@ -23,7 +24,7 @@ from .forecast.service import ForecastService
 from .geo import distance_km, grid_to_latlon
 from .message import bare
 from .radio import RadioError, make_radio
-from .sequencer import Sequencer, parity
+from .sequencer import CONTINENTS, Sequencer, parity
 from .store import Store
 
 log = logging.getLogger("ft8d")
@@ -232,6 +233,7 @@ class Engine:
             "tx_freq": self.seq.tx_freq, "cq_freq": self.seq.cq_freq,
             "cq_paused_until": self.seq.cq_paused_until or None,
             "cq_modifier": self.cfg["auto"].get("cq_modifier", ""),
+            **{key: self.cfg["auto"].get(key, default) for key, default in HUNT_DEFAULTS.items()},
             "hunt_filter": self.cfg["auto"].get("hunt_filter"),
             "hunt_min_snr": self.cfg["auto"].get("hunt_min_snr"),
             "max_tries": self.cfg["auto"].get("max_tries"),
@@ -347,6 +349,9 @@ class Engine:
             return
         if late is not None:
             asyncio.create_task(self._late_decodes(slot, band, decs, late))
+        if self.cty.refresh():
+            home = self.cty.lookup(self.me)
+            self.seq.my_cont = home.cont if home else None
         rows = [self.enrich(d) for d in decs]
         self.store.add_decodes(rows)
         self.recent.append((slot, band, rows))
@@ -359,10 +364,12 @@ class Engine:
             del self.slot_rows[s]
         spec = acc[0] / acc[1] if acc and acc[1] else None
         self.picker.observe(parity(slot), [d.freq for d in decs], spec)
+        plan = self.seq.on_decodes(slot, decs, band)
+        for row, d in zip(rows, decs):
+            row["hunt_reason"] = self.seq.reasons[id(d)]
         self.broadcast({"type": "decodes", "slot": slot, "band": band, "decodes": rows})
         if self.psk:
             self.psk.add(rows, dial)
-        plan = self.seq.on_decodes(slot, decs, band)
         if plan:
             self.schedule(plan)
         self.push_status()
@@ -377,7 +384,7 @@ class Engine:
         extra = [d for d in more if d.text not in seen]
         if not extra or band != self.band:
             return
-        rows = [self.enrich(d) for d in extra]
+        rows = [dict(self.enrich(d), hunt_reason="Skipped: arrived after decision") for d in extra]
         self.store.add_decodes(rows)
         for s, b, r in self.recent:
             if s == slot:
@@ -586,6 +593,26 @@ class Engine:
 
     def _settings(self, v):
         a = self.cfg["auto"]
+        modes = {"hunt_order": ("normal", "farthest"), "hunt_first": ("normal", "dxcc", "grid", "band"),
+                 "hunt_country_mode": ("block", "only"), "hunt_continent_mode": ("avoid", "only", "prefer")}
+        bounds = {"hunt_daily_limit": 999, "hunt_min_km": 20040}
+        changes = {}
+        for key in HUNT_DEFAULTS.keys() & v.keys():
+            value = v[key]
+            if key in modes:
+                valid = value in modes[key]
+            elif key in bounds:
+                valid = type(value) is int and 0 <= value <= bounds[key]
+            elif key in ("hunt_countries", "hunt_continents"):
+                allowed = CONTINENTS if key == "hunt_continents" else set(self.cty.countries()) | set(a.get(key, []))
+                valid = isinstance(value, list) and all(isinstance(x, str) and x in allowed for x in value)
+                if valid:
+                    value = sorted(set(value))
+            else:
+                valid = type(value) is bool
+            if not valid:
+                raise ValueError(f"bad {key}")
+            changes[key] = value
         if "cq_modifier" in v:
             mod = str(v["cq_modifier"]).strip().upper()
             if mod and not (mod.isalpha() and len(mod) <= 4 or mod.isdigit() and len(mod) == 3):
@@ -610,6 +637,7 @@ class Engine:
             if v["hop_mode"] != self.cfg["bands"]["hop_mode"]:
                 self.next_check = 0
             self.cfg["bands"]["hop_mode"] = v["hop_mode"]
+        a.update(changes)
         self.event("info", "Settings changed: " + ", ".join(f"{k}={v[k]}" for k in v))
 
     async def set_gain(self, db):
@@ -1010,12 +1038,25 @@ class Engine:
             from .pskreporter import Uploader
             self.psk = Uploader(self.me, self.grid, self.cfg["pskreporter"].get("antenna", ""))
             asyncio.create_task(self.psk.run())
-        tasks = [self.slot_loop, self.radio_loop, self.housekeeping, self.hop_loop, self.forecast_loop]
+        tasks = [self.slot_loop, self.radio_loop, self.housekeeping, self.hop_loop, self.forecast_loop, self.hunt_forecast_loop]
         if self.cfg["pskreporter"].get("heard_lookup") and self.world is None:
             tasks.append(self.heard_loop)
         if self.cfg["spacewx"].get("enabled") and self.world is None:
             tasks.append(self.wx_loop)
         self.tasks = [asyncio.create_task(self._supervise(t)) for t in tasks]
+
+    async def hunt_forecast_loop(self):
+        while True:
+            band = self.band
+            hour = int(time.time() // 3600)
+            if self.cfg["auto"].get("hunt_open") and (band, hour) not in self.seq.open_cells:
+                try:
+                    fc = await asyncio.to_thread(self.forecast.forecast, band)
+                    self.seq.open_cells = {(band, fc["day"] // 3600 + i): h["cells"]
+                                           for i, h in enumerate(fc["hours"]) if i == hour % 24}
+                except Exception as e:
+                    log.warning("Hunt forecast unavailable: %r", e)
+            await asyncio.sleep(15)
 
     async def forecast_loop(self):
         """Refit the forecast model every hour, away from the slot loop."""

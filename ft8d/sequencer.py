@@ -6,7 +6,8 @@ slot it received, and `on_tx()` after every slot it transmitted."""
 import time
 from dataclasses import dataclass, field
 
-from .geo import distance_km, grid_to_latlon
+from .forecast.cells import cell_of
+from .geo import bearing_deg, distance_km, grid_to_latlon
 from .message import bare, fmt_report, is_standard_call, qso_message
 
 CONTINENTS = {"EU", "NA", "SA", "AF", "AS", "OC", "AN"}
@@ -88,6 +89,9 @@ class Sequencer:
         self.cq_freq = None
         self.cq_unanswered = 0
         self.cq_paused_until = 0
+        self.open_cells = {}
+        self.busy_calls = set()
+        self.reasons = {}
         self.cooldown = {}
         self.recent_logged = {}
         self.now = time.time()
@@ -142,14 +146,31 @@ class Sequencer:
         """Absorb a received slot. Returns the TxPlan for slot+15, or None."""
         self.last_rx_slot = slot
         self.now = slot + 15
+        self.reasons = {id(d): "Skipped: uncertain decode" for d in decodes}
         decodes = [d for d in decodes if "?" not in (getattr(d, "ap", "") or "")]
         for c, until in list(self.cooldown.items()):
             if until < self.now:
                 del self.cooldown[c]
+        self.busy_calls = {bare(d.msg.frm) for d in decodes
+                           if d.msg.kind == "std" and d.msg.frm and not d.msg.is_to(self.me)}
         self.callers = [d for d in decodes if d.msg.is_to(self.me) and d.msg.frm
                         and "..." not in d.msg.frm
                         and d.msg.extra in ("grid", "none", "report", "rreport")]
         self.cqs = [d for d in decodes if d.msg.kind == "cq"]
+        for d in decodes:
+            if self.qso and d.msg.is_from(self.qso.call) and d.msg.is_to(self.me):
+                reason = "Current contact"
+            elif d not in self.callers and d.msg.kind != "cq":
+                reason = "Skipped: neither CQ nor calling us"
+            elif not self.tx_enabled or not self.tx_allowed(band):
+                reason = "Skipped: TX disabled on this band"
+            elif self.hold:
+                reason = "Skipped: on hold"
+            elif self.mode == "monitor" or (self.mode == "cq" and d.msg.kind == "cq"):
+                reason = "Skipped: mode " + self.mode
+            else:
+                reason = "Skipped: active contact or direct caller takes priority"
+            self.reasons[id(d)] = reason
         q = self.qso
         if q and not q.done:
             self._advance(q, decodes)
@@ -311,15 +332,53 @@ class Sequencer:
             score += dist / 100.0
         return score, ent
 
+    def _load_day(self):
+        a = self.cfg["auto"]
+        if a.get("hunt_daily_limit") or a.get("hunt_skip_today"):
+            self.day_calls, self.day_entities = self.store.worked_day(self.now)
+
+    def _hunt_exclusion(self, call, ent):
+        a = self.cfg["auto"]
+        if a.get("hunt_busy") and call in self.busy_calls:
+            return "answering another station"
+        if a.get("hunt_skip_today") and call in self.day_calls:
+            return "already worked today"
+        countries = a.get("hunt_countries")
+        continents = a.get("hunt_continents")
+        mode = a.get("hunt_continent_mode", "avoid")
+        limit = a.get("hunt_daily_limit")
+        if not ent and (countries or limit or (continents and mode != "prefer")):
+            return "unknown country"
+        if countries:
+            only = a.get("hunt_country_mode") == "only"
+            if (ent.name in countries) != only:
+                return "outside country list" if only else "country on blocklist"
+        matches = bool(ent and continents and ent.cont in continents)
+        if continents and mode != "prefer" and matches != (mode == "only"):
+            return "continent excluded"
+        if limit and self.day_entities[ent.prefix] >= limit:
+            return "daily country limit"
+        return None
+
     def _best_caller(self, band):
+        if self.mode == "hunt":
+            self._load_day()
         best, best_s = None, None
         for d in self.callers:
+            self.reasons[id(d)] = "Skipped: lower caller priority"
             call = bare(d.msg.frm)
             if self.qso and call == self.qso.call:
                 continue
-            s, _ = self._score(call, d.msg.grid, d.snr, band)
+            s, ent = self._score(call, d.msg.grid, d.snr, band)
+            if self.mode == "hunt":
+                excluded = self._hunt_exclusion(call, ent)
+                if excluded:
+                    self.reasons[id(d)] = "Skipped: " + excluded
+                    continue
             if best_s is None or s > best_s:
                 best, best_s = d, s
+        if best:
+            self.reasons[id(best)] = "Chosen: calling us"
         return best
 
     def cq_acceptable(self, d):
@@ -332,32 +391,81 @@ class Sequencer:
             return bool(ent and self.my_cont and ent.cont != self.my_cont)
         if mod in CONTINENTS:
             return mod == self.my_cont
+        if self.cfg["auto"].get("hunt_directed"):
+            home = self.cty.lookup(self.me)
+            return bool(home and mod == home.prefix)
         return mod in {m.upper() for m in self.cfg["auto"].get("hunt_cq_mods", [])}
 
-    def _best_cq(self, band):
+    def _rank_cq(self, d, band):
         a = self.cfg["auto"]
-        filt = a.get("hunt_filter", "new_band")
-        min_snr = int(a.get("hunt_min_snr", -20))
-        best, best_s = None, None
+        call = bare(d.msg.frm)
+        far = a.get("hunt_order") == "farthest"
+        if not call or "..." in call or call == self.me:
+            return None, "unknown or own call"
+        if call in self.cooldown:
+            return None, "retry cooldown"
+        if d.snr < int(a.get("hunt_min_snr", -20)) and not (far and a.get("hunt_ignore_snr")):
+            return None, "below minimum SNR"
+        if not self.cq_acceptable(d):
+            return None, "directed CQ outside target"
+        if self.store.worked(call, band) and not a.get("hunt_dupes"):
+            return None, "already worked on band"
+        km = self._dist(d.msg.grid)
+        minimum = a.get("hunt_min_km", 0)
+        if (far or minimum) and km is None:
+            return None, "no CQ grid for distance"
+        if minimum and km < minimum:
+            return None, "below minimum distance"
+        score, ent = self._score(call, d.msg.grid, d.snr, band)
+        excluded = self._hunt_exclusion(call, ent)
+        if excluded:
+            return None, excluded
+        filt = a.get("hunt_filter")
+        if filt == "new_dxcc" and (not ent or self.store.worked_entity(ent.prefix)):
+            return None, "no new DXCC"
+        if filt == "new_dxcc_band" and (not ent or self.store.worked_entity(ent.prefix, band)):
+            return None, "no new DXCC on band"
+        if filt == "new_grid" and (not d.msg.grid or self.store.worked_square(d.msg.grid, band)):
+            return None, "no new grid on band"
+        if filt == "new_call" and self.store.worked(call):
+            return None, "already worked"
+        first = a.get("hunt_first")
+        new = bool((first == "dxcc" and ent and not self.store.worked_entity(ent.prefix))
+                   or (first == "grid" and d.msg.grid and not self.store.worked_square(d.msg.grid))
+                   or (first == "band" and not self.store.worked(call, band)))
+        preferred = bool(ent and a.get("hunt_continent_mode") == "prefer"
+                         and ent.cont in a.get("hunt_continents", []))
+        opening = 0
+        if a.get("hunt_open") and km is not None:
+            cells = self.open_cells.get((band, int(self.now // 3600)))
+            if cells:
+                az = bearing_deg(self.my_ll, grid_to_latlon(d.msg.grid))
+                opening = cells[cell_of(az, km)]
+        parts = []
+        if new:
+            parts.append("new " + first)
+        if preferred:
+            parts.append("preferred " + ent.cont)
+        if opening:
+            parts.append(f"forecast {opening:g}")
+        if far:
+            parts.append(f"{km} km")
+        parts.append(f"score {score:.1f}")
+        return (new, preferred, opening, km if far else 0, score), ", ".join(parts)
+
+    def _best_cq(self, band):
+        self._load_day()
+        best, best_rank = None, None
         for d in self.cqs:
-            call = bare(d.msg.frm)
-            if "..." in call or d.snr < min_snr or call in self.cooldown or call == self.me:
+            rank, why = self._rank_cq(d, band)
+            if rank is None:
+                self.reasons[id(d)] = "Skipped: " + why
                 continue
-            if not self.cq_acceptable(d):
-                continue
-            if self.store.worked(call, band) and not a.get("hunt_dupes", False):
-                continue
-            s, ent = self._score(call, d.msg.grid, d.snr, band)
-            if filt == "new_dxcc" and (not ent or self.store.worked_entity(ent.prefix)):
-                continue
-            if filt == "new_dxcc_band" and (not ent or self.store.worked_entity(ent.prefix, band)):
-                continue
-            if filt == "new_grid" and (not d.msg.grid or self.store.worked_square(d.msg.grid, band)):
-                continue
-            if filt == "new_call" and self.store.worked(call):
-                continue
-            if best_s is None or s > best_s:
-                best, best_s = d, s
+            self.reasons[id(d)] = "Skipped: lower priority, " + why
+            if best_rank is None or rank > best_rank:
+                best, best_rank, best_why = d, rank, why
+        if best:
+            self.reasons[id(best)] = "Chosen: " + best_why
         return best
 
     def _start_from(self, d, band, p, role, auto, slot):

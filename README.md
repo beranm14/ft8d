@@ -37,7 +37,7 @@ the built-in web client.
 | Mode | What it does |
 |---|---|
 | **Monitor** | Decode and log what it hears. Nothing is transmitted unless you tap a station and **Call** it. That QSO is then completed automatically. |
-| **Hunt** | Answers CQs automatically (default: stations not yet worked on this band, SNR ≥ −20), and also answers anyone calling you. Respects `CQ DX`, `CQ NA`/`EU`/…, and only answers the CQ modifiers you list (POTA, SOTA, …). |
+| [**Hunt**](docs/hunt.md) | Answers CQs automatically (default: stations not yet worked on this band, SNR ≥ −20), and also answers anyone calling you. Respects `CQ DX`, `CQ NA`/`EU`/…, and only answers the CQ modifiers you list (POTA, SOTA, …). |
 | **CQ** | Calls CQ on a clear frequency and works the best caller: new DXCC first, then new on the band, then new grid, then distance and SNR. Then the next caller, then CQ again. Pauses after 20 unanswered CQs. |
 
 **TX arm** is the master switch, and **HALT** stops the transmission immediately
