@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FT8 glossary</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="help.css">
+</head>
+<body>
+<main class="glossary">
+  <h1>FT8 glossary</h1>
+  <nav aria-label="Glossary sections">
+    <a href="#basics">FT8 basics</a>
+    <a href="#places">Places &amp; bands</a>
+    <a href="#paths">Propagation</a>
+    <a href="#station">Station</a>
+  </nav>
+
+  <h2 id="basics">FT8 basics</h2>
+  <dl>
+    <dt id="decode">Decode · dekódovaná zpráva</dt>
+    <dd>One FT8 message the software could read from the radio audio. Hearing the same station call CQ five times gives five decodes, even if nobody answers.</dd>
+    <dt id="slot">Slot · časový úsek</dt>
+    <dd>One 15-second turn. Stations use a shared clock to take turns sending and listening at 00, 15, 30 and 45 seconds past each minute.</dd>
+    <dt id="snr">SNR · poměr signálu k šumu</dt>
+    <dd>Signal strength compared with noise, in decibels (dB). A signal at −8 dB is stronger relative to noise than one at −18 dB. FT8 can read signals below the noise measured across a 2,500 Hz bandwidth.</dd>
+    <dt id="limit">Decode limit</dt>
+    <dd>The forecast assumes the decoder can read signals down to about −21 dB. Real results also depend on timing, interference and the decoder.</dd>
+    <dt id="dial">Dial frequency · kmitočet na stupnici</dt>
+    <dd>The frequency shown on the radio. In upper sideband mode, add the audio offset to get the signal’s frequency on the air.</dd>
+    <dt id="offset">Audio offset</dt>
+    <dd>The pitch of a signal in the radio audio. With a 14.074 MHz dial frequency and a 1,000 Hz offset, the signal is at 14.075 MHz.</dd>
+    <dt id="cq">CQ · všeobecná výzva</dt>
+    <dd>A call inviting replies. A qualifier like CQ EU asks for stations in Europe.</dd>
+    <dt id="qso">QSO · spojení</dt>
+    <dd>A two-way radio contact. In FT8 both stations exchange short messages and confirm reception. One contact usually takes several slots.</dd>
+    <dt id="report">Report · hlášení síly signálu</dt>
+    <dd>The SNR one station sends to the other. If you receive R−12, the other station confirms your report and heard you at −12 dB.</dd>
+    <dt id="rr73">RR73 and 73</dt>
+    <dd>RR73 means “received, best regards”. A final 73 is a friendly sign-off.</dd>
+  </dl>
+
+  <h2 id="places">Places &amp; bands</h2>
+  <dl>
+    <dt id="grid">Grid locator · lokátor</dt>
+    <dd>A Maidenhead code such as JO70 or JO70CB identifies a rectangle on Earth. More characters narrow it down. Map distances based on these codes are approximate.</dd>
+    <dt id="dxcc">DXCC / country · země DXCC</dt>
+    <dd>A territory counted separately for amateur radio awards. Some islands count separately from their mainland country.</dd>
+    <dt id="band">Band · pásmo</dt>
+    <dd>A range of radio frequencies named for its approximate wavelength. For example, 20 m is around 14 MHz. Each band can reach different places at the same time.</dd>
+  </dl>
+
+  <h2 id="paths">Propagation · šíření rádiových vln</h2>
+  <dl>
+    <dt id="muf">MUF · nejvyšší použitelný kmitočet</dt>
+    <dd>The highest frequency the ionosphere can bend back to Earth for a particular path and time. The nearby 3,000 km estimate is a guide for choosing bands.</dd>
+    <dt id="sfi">SFI · index slunečního toku</dt>
+    <dd>Solar radio emission measured at 10.7 cm. Higher values often go with better daytime reach on higher frequencies.</dd>
+    <dt id="kp">Kp</dt>
+    <dd>A planetary measure of magnetic disturbance from 0 to 9, updated in three-hour intervals. High values can disrupt long-distance signals, especially near the poles.</dd>
+    <dt id="grey">Grey line · pásmo soumraku</dt>
+    <dd>The twilight strip around sunrise or sunset. Signals can travel unusually far when both ends of a path are near twilight.</dd>
+    <dt id="voacap">VOACAP</dt>
+    <dd>A computer model estimating how radio waves travel through the ionosphere. It helps the forecast estimate paths with little listening history.</dd>
+    <dt id="psk">PSK Reporter · heard you</dt>
+    <dd>Other receivers upload reports of messages they decoded. A “heard you” marker means one of them picked up your transmission. A contact would also require a reply.</dd>
+  </dl>
+
+  <h2 id="station">Station</h2>
+  <dl>
+    <dt id="hunt">Hunt · vyhledávání</dt>
+    <dd>Automatically answers CQ calls that match your filters and stations calling you when transmission is enabled.</dd>
+    <dt id="calling">CQ mode</dt>
+    <dd>Calls CQ and handles replies automatically when transmission is enabled.</dd>
+    <dt id="monitor">Monitor · poslech</dt>
+    <dd>Listens and logs messages. You can still start a contact manually with Call when transmission is enabled.</dd>
+    <dt id="tx">TX armed</dt>
+    <dd>The station has permission to transmit. It may be listening between transmissions. TX means transmit and RX means receive.</dd>
+    <dt id="cat">CAT</dt>
+    <dd>The computer control link to the radio. It carries commands and information such as the dial frequency.</dd>
+    <dt id="rigctld">rigctld</dt>
+    <dd>A background program from Hamlib that translates software requests into control commands for your radio.</dd>
+    <dt id="ptt">PTT · klíčování</dt>
+    <dd>Push to talk. This switch or command puts the radio into transmit mode.</dd>
+    <dt id="alc">ALC · automatické řízení úrovně</dt>
+    <dd>The radio’s automatic level control reduces drive to limit output. A high ALC reading can indicate excessive transmit audio.</dd>
+  </dl>
+  <a href="#basics">Back to FT8 basics ↑</a>
+</main>
+</body>
+</html>
