@@ -870,6 +870,36 @@ class QslTests(unittest.TestCase):
 class QslApiTests(unittest.TestCase):
     """The QSL endpoints through aiohttp, with a stand-in engine."""
 
+    def test_stats_window_and_confirmations(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from types import SimpleNamespace
+        from ft8d.web import make_app
+        import time
+
+        store = _qsl_store()
+        self.addCleanup(store.db.close)
+        now = int(time.time())
+        store.db.executemany("INSERT INTO decodes(slot, band, from_call) VALUES (?, '40m', 'K1ABC')",
+                             [(now - 60,), (now - 7200,)])
+        engine = SimpleNamespace(store=store, clients=set(), cfg={"server": {"token": "test"}})
+
+        async def go():
+            async with TestClient(TestServer(make_app(engine))) as c:
+                self.assertEqual((await c.get("/api/stats")).status, 401)
+                headers = {"Authorization": "Bearer test"}
+                day = await (await c.get("/api/stats", headers=headers)).json()
+                self.assertEqual(sum(row["decodes"] for row in day["hourly"]), 2)
+                self.assertEqual(day["qso_totals"]["confirmed"], 0)
+                store.add_qsls([q for r in adif.parse(QSL_ADIF) if (q := adif.to_qsl(r))], "q.adi")
+                hour = await (await c.get("/api/stats?hours=1", headers=headers)).json()
+                self.assertEqual(sum(row["decodes"] for row in hour["hourly"]), 1)
+                self.assertEqual(hour["qso_totals"]["qsos"], 4)
+                self.assertEqual(hour["qso_totals"]["confirmed"], 2)
+                self.assertEqual({b["band"]: b["confirmed"] for b in hour["qso_bands"]},
+                                 {"40m": 2, "20m": 0})
+                self.assertEqual((await c.get("/api/stats?hours=x", headers=headers)).status, 400)
+        asyncio.run(go())
+
     def test_import_list_export_delete(self):
         from aiohttp.test_utils import TestClient, TestServer
         from ft8d.web import make_app
