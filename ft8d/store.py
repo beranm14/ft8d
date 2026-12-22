@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS qsos (
   band TEXT, freq INTEGER, mode TEXT, rst_sent TEXT, rst_rcvd TEXT,
   my_call TEXT, my_grid TEXT, country TEXT, prefix TEXT, cont TEXT,
   dist_km REAL, role TEXT, auto INTEGER, comment TEXT);
+CREATE INDEX IF NOT EXISTS qsos_start ON qsos(start);
 CREATE INDEX IF NOT EXISTS qsos_call ON qsos(call);
 CREATE TABLE IF NOT EXISTS tx (
   id INTEGER PRIMARY KEY, slot INTEGER, band TEXT, dial INTEGER, freq INTEGER,
@@ -85,6 +86,16 @@ class Store:
             self.worked_grid.add((grid[:4], None))
 
     # ---- worked-before ------------------------------------------------------------
+    def worked_day(self, timestamp):
+        from collections import Counter
+        start = timestamp - timestamp % 86400
+        calls, entities = set(), Counter()
+        for call, prefix in self.db.execute(
+                "SELECT call, prefix FROM qsos WHERE start >= ? AND start < ?", (start, start + 86400)):
+            calls.add(call)
+            entities[prefix] += 1
+        return calls, entities
+
     def worked(self, call, band=None):
         return (call, band) in self.worked_calls
 

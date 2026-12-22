@@ -34,3 +34,65 @@ class HuntTests(unittest.TestCase):
         self.assertIsNone(self.choose())
         self.assertIsNone(self.choose(FakeDecode(0, "CQ K1ABC")))
         self.assertIn("distance", self.seq.reasons[id(self.near)])
+
+    def test_lists(self):
+        self.a.update(hunt_min_snr=-30, hunt_countries=["Germany"])
+        self.assertIs(self.choose(), self.far)
+        self.a.update(hunt_country_mode="only")
+        self.assertIs(self.choose(), self.near)
+        self.a.update(hunt_countries=[], hunt_continents=["NA"], hunt_continent_mode="prefer")
+        self.assertIs(self.choose(), self.far)
+        self.a.update(hunt_continent_mode="avoid")
+        self.assertIs(self.choose(), self.near)
+        self.a.update(hunt_continent_mode="only")
+        self.assertIs(self.choose(), self.far)
+
+    def test_daily(self):
+        self.seq.now = 86405
+        self.store.db.execute("INSERT INTO qsos(start,call,prefix) VALUES(86400,'DL1ABC','DL')")
+        self.a.update(hunt_skip_today=True)
+        self.assertIsNone(self.choose())
+        self.a.update(hunt_skip_today=False, hunt_daily_limit=1)
+        self.assertIsNone(self.choose(FakeDecode(0, "CQ DL2ABC JO60")))
+        self.seq.now += 86400
+        self.assertIs(self.choose(), self.near)
+
+    def test_first(self):
+        self.a.update(hunt_min_snr=-30, hunt_dupes=True)
+        self.a.update(hunt_order="farthest")
+        self.store.worked_calls.add(("K1ABC", "20m"))
+        self.store.worked_prefix.add(("K", None))
+        self.store.worked_grid.add(("FN31", None))
+        self.assertIs(self.choose(), self.far)
+        for key in ("dxcc", "grid", "band"):
+            self.a.update(hunt_first=key)
+            self.assertIs(self.choose(), self.near)
+            self.assertIs(self.choose(self.far), self.far)
+        self.a.update(hunt_dupes=False)
+        self.assertIsNone(self.choose(self.far))
+
+    def test_directed(self):
+        self.a.update(hunt_directed=True)
+        for mod, expected in (("EU", True), ("NA", False), ("OK", True), ("POTA", False)):
+            self.assertEqual(self.seq.cq_acceptable(FakeDecode(0, f"CQ {mod} DL1ABC JO60")), expected)
+        self.assertFalse(self.seq.cq_acceptable(FakeDecode(0, "CQ DX DL1ABC JO60")))
+        self.assertTrue(self.seq.cq_acceptable(FakeDecode(0, "CQ DX K1ABC FN31")))
+
+    def test_busy(self):
+        self.a.update(hunt_busy=True)
+        other = FakeDecode(0, "JA1ABC DL1ABC -10")
+        self.assertIsNone(self.seq.on_decodes(0, [other, self.near], "20m"))
+        self.assertIn("another station", self.seq.reasons[id(self.near)])
+        self.assertIsNotNone(self.seq.on_decodes(30, [self.near], "20m"))
+        self.assertIn("Chosen", self.seq.reasons[id(self.near)])
+
+    def test_forecast(self):
+        from ft8d.forecast.cells import N_CELLS, cell_of
+        from ft8d.geo import bearing_deg, grid_to_latlon
+        self.seq.now = 15
+        self.a.update(hunt_open=True, hunt_min_snr=-30)
+        cells = [0] * N_CELLS
+        cells[cell_of(bearing_deg(self.seq.my_ll, grid_to_latlon("JO60")), self.seq._dist("JO60"))] = 9
+        self.seq.open_cells["20m", 0] = cells
+        self.assertIs(self.choose(), self.near)
+        self.assertIn("forecast", self.seq.reasons[id(self.near)])

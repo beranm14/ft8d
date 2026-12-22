@@ -6,7 +6,8 @@ slot it received, and `on_tx()` after every slot it transmitted."""
 import time
 from dataclasses import dataclass, field
 
-from .geo import distance_km, grid_to_latlon
+from .forecast.cells import cell_of
+from .geo import bearing_deg, distance_km, grid_to_latlon
 from .message import bare, fmt_report, is_standard_call, qso_message
 
 CONTINENTS = {"EU", "NA", "SA", "AF", "AS", "OC", "AN"}
@@ -88,6 +89,8 @@ class Sequencer:
         self.cq_freq = None
         self.cq_unanswered = 0
         self.cq_paused_until = 0
+        self.open_cells = {}
+        self.busy_calls = set()
         self.reasons = {}
         self.cooldown = {}
         self.recent_logged = {}
@@ -148,6 +151,8 @@ class Sequencer:
         for c, until in list(self.cooldown.items()):
             if until < self.now:
                 del self.cooldown[c]
+        self.busy_calls = {bare(d.msg.frm) for d in decodes
+                           if d.msg.kind == "std" and d.msg.frm and not d.msg.is_to(self.me)}
         self.callers = [d for d in decodes if d.msg.is_to(self.me) and d.msg.frm
                         and "..." not in d.msg.frm
                         and d.msg.extra in ("grid", "none", "report", "rreport")]
@@ -351,6 +356,9 @@ class Sequencer:
             return bool(ent and self.my_cont and ent.cont != self.my_cont)
         if mod in CONTINENTS:
             return mod == self.my_cont
+        if self.cfg["auto"].get("hunt_directed"):
+            home = self.cty.lookup(self.me)
+            return bool(home and mod == home.prefix)
         return mod in {m.upper() for m in self.cfg["auto"].get("hunt_cq_mods", [])}
 
     def _rank_cq(self, d, band):
@@ -359,6 +367,10 @@ class Sequencer:
         far = a.get("hunt_order") == "farthest"
         if not call or "..." in call or call == self.me:
             return None, "unknown or own call"
+        if a.get("hunt_busy") and call in self.busy_calls:
+            return None, "answering another station"
+        if a.get("hunt_skip_today") and call in self.day_calls:
+            return None, "already worked today"
         if call in self.cooldown:
             return None, "retry cooldown"
         if d.snr < a.get("hunt_min_snr", -20) and not (far and a.get("hunt_ignore_snr")):
@@ -374,6 +386,21 @@ class Sequencer:
         if minimum and km < minimum:
             return None, "below minimum distance"
         score, ent = self._score(call, d.msg.grid, d.snr, band)
+        countries = a.get("hunt_countries")
+        continents = a.get("hunt_continents")
+        mode = a.get("hunt_continent_mode", "avoid")
+        limit = a.get("hunt_daily_limit")
+        if not ent and (countries or limit or (continents and mode != "prefer")):
+            return None, "unknown country"
+        if countries:
+            only = a.get("hunt_country_mode") == "only"
+            if (ent.name in countries) != only:
+                return None, "outside country list" if only else "country on blocklist"
+        matches = bool(ent and continents and ent.cont in continents)
+        if continents and mode != "prefer" and matches != (mode == "only"):
+            return None, "continent excluded"
+        if limit and self.day_entities[ent.prefix] >= limit:
+            return None, "daily country limit"
         filt = a.get("hunt_filter")
         if filt == "new_dxcc" and (not ent or self.store.worked_entity(ent.prefix)):
             return None, "no new DXCC"
@@ -383,9 +410,33 @@ class Sequencer:
             return None, "no new grid on band"
         if filt == "new_call" and self.store.worked(call):
             return None, "already worked"
-        return (km if far else 0, score), (f"{km} km, " if far else "") + f"score {score:.1f}"
+        first = a.get("hunt_first")
+        new = bool((first == "dxcc" and ent and not self.store.worked_entity(ent.prefix))
+                   or (first == "grid" and d.msg.grid and not self.store.worked_square(d.msg.grid))
+                   or (first == "band" and not self.store.worked(call, band)))
+        preferred = matches and mode == "prefer"
+        opening = 0
+        if a.get("hunt_open") and km is not None:
+            cells = self.open_cells.get((band, int(self.now // 3600)))
+            if cells:
+                az = bearing_deg(self.my_ll, grid_to_latlon(d.msg.grid))
+                opening = cells[cell_of(az, km)]
+        parts = []
+        if new:
+            parts.append("new " + first)
+        if preferred:
+            parts.append("preferred " + ent.cont)
+        if opening:
+            parts.append(f"forecast {opening:g}")
+        if far:
+            parts.append(f"{km} km")
+        parts.append(f"score {score:.1f}")
+        return (new, preferred, opening, km if far else 0, score), ", ".join(parts)
 
     def _best_cq(self, band):
+        a = self.cfg["auto"]
+        if a.get("hunt_daily_limit") or a.get("hunt_skip_today"):
+            self.day_calls, self.day_entities = self.store.worked_day(self.now)
         best, best_rank = None, None
         for d in self.cqs:
             rank, why = self._rank_cq(d, band)
