@@ -55,28 +55,37 @@ class Sample:
 def exposure_hours(db, t0=0, t1=2 ** 40, mode="bridge"):
     """{(band, hour start): hours listened}. The station does not record when it listens.
     bridge: a slot with a decode counts as listening until the next slot with one, up to 5 minutes
-    (our own transmit slots count as listening).
-    rx: every slot with a decode counts as 15 s of listening, nothing else."""
+    (our own transmit slots count as listening too).
+    rx: the same without the slots we transmitted in (the tx table)."""
+    if mode not in EXPOSURES:
+        raise ValueError(f"exposure must be one of {EXPOSURES}")
     out = {}
     rows = db.execute("SELECT DISTINCT slot, band FROM decodes WHERE slot >= ? AND slot < ? ORDER BY slot",
                       (int(t0), int(t1))).fetchall()
-    if mode == "rx":
-        for slot, band in rows:
-            k = (band, slot - slot % HOUR)
-            out[k] = out.get(k, 0.0) + SLOT_S / HOUR
-        return out
-    if mode != "bridge":
-        raise ValueError(f"exposure must be one of {EXPOSURES}")
+    spans = {}
     for i, (slot, band) in enumerate(rows):
         nxt = rows[i + 1][0] if i + 1 < len(rows) else slot + 15
         dur = min(nxt - slot, LISTEN_BRIDGE_S)
         end = slot + dur
+        spans.setdefault(band, []).append((slot, end))
         h = slot - slot % HOUR
         while h < end:
             part = min(end, h + HOUR) - max(slot, h)
             if part > 0:
                 out[(band, h)] = out.get((band, h), 0.0) + part / HOUR
             h += HOUR
+    if mode == "rx":
+        starts = {b: [a for a, _ in v] for b, v in spans.items()}
+        for slot, band in db.execute("SELECT DISTINCT slot, band FROM tx WHERE slot >= ? AND slot < ?",
+                                     (int(t0), int(t1))):
+            i = bisect.bisect_right(starts.get(band, []), slot) - 1
+            if i < 0:
+                continue
+            a, e = spans[band][i]
+            cut = min(slot + SLOT_S, e) - max(slot, a)
+            k = (band, slot - slot % HOUR)
+            if cut > 0 and k in out:
+                out[k] = max(0.0, out[k] - cut / HOUR)
     return out
 
 

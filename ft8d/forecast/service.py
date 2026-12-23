@@ -69,7 +69,8 @@ class ForecastService:
 
     def refresh(self, force=False):
         now = self.clock()
-        if self.model is not None and not force and now - self.fitted_at < REFIT_S:
+        if (self.model is not None and not force and now - self.fitted_at < REFIT_S
+                and now // 86400 == self.fitted_at // 86400):
             return
         cents = data.centroids_from_cty(self.cty) if self.cty else {}
         samples = data.attach_weather(data.load_samples(self.store.db, self.my_ll, cents, t1=now + 1,

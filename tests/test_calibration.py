@@ -28,25 +28,38 @@ class ExposureTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_rx_counts_only_received_slots(self):
+    def test_rx_leaves_out_our_transmit_slots(self):
         db = self.store.db
         for s in (0, 30, 60, 600):
             db.execute("INSERT INTO decodes (slot, band, snr) VALUES (?, '20m', -5)", (DAY0 + s,))
             db.execute("INSERT INTO decodes (slot, band, snr) VALUES (?, '20m', -7)", (DAY0 + s,))
-        self.assertAlmostEqual(data.exposure_hours(db, mode="rx")[("20m", DAY0)], 4 * 15 / 3600)
-        self.assertAlmostEqual(data.exposure_hours(db)[("20m", DAY0)], (30 + 30 + 300 + 15) / 3600)
+        for s in (15, 45, 120, 2000):
+            self.store.add_tx(DAY0 + s, "20m", 0, 0, "CQ", "cq")
+        self.store.add_tx(DAY0 + 75, "40m", 0, 0, "CQ", "cq")
+        bridge = (30 + 30 + 300 + 15) / 3600
+        self.assertAlmostEqual(data.exposure_hours(db)[("20m", DAY0)], bridge)
+        self.assertAlmostEqual(data.exposure_hours(db, mode="rx")[("20m", DAY0)], bridge - 3 * 15 / 3600)
         with self.assertRaises(ValueError):
             data.exposure_hours(db, mode="nope")
 
-    def test_rx_doubles_the_rate_while_transmitting_every_other_slot(self):
+    def test_rx_doubles_the_rate_while_transmitting_every_other_slot_but_counts_silent_slots(self):
         db = self.store.db
         for k in range(120):
             db.execute("INSERT INTO decodes (slot, band, snr, from_call, dist_km) VALUES (?, '20m', -5, 'X', 500)",
                        (DAY0 + 30 * k,))
-        bridge = data.load_samples(db, (50.0, 14.0))[0]
-        rx = data.load_samples(db, (50.0, 14.0), exposure="rx")[0]
-        self.assertAlmostEqual(bridge.rate, 120.0, delta=1)
-        self.assertAlmostEqual(rx.rate, 240.0, delta=1)
+            self.store.add_tx(DAY0 + 30 * k + 15, "20m", 0, 0, "CQ", "cq")
+        for k in range(30):
+            db.execute("INSERT INTO decodes (slot, band, snr, from_call, dist_km) VALUES (?, '40m', -5, 'Y', 500)",
+                       (DAY0 + 7200 + 120 * k,))
+        s20, s40 = sorted(data.load_samples(db, (50.0, 14.0), exposure="rx"), key=lambda s: s.band)
+        self.assertAlmostEqual(data.load_samples(db, (50.0, 14.0))[0].rate, 120.0, delta=1)
+        self.assertAlmostEqual(s20.rate, 240.0, delta=1)
+        self.assertAlmostEqual(s40.rate, 30.0, delta=1)
+
+    def test_inferred_tx_from_the_gaps(self):
+        rows = [(DAY0, "20m"), (DAY0 + 30, "20m"), (DAY0 + 45, "20m"), (DAY0 + 75, "40m"), (DAY0 + 105, "40m"),
+                (DAY0 + 200, "40m")]
+        self.assertEqual(importcsv.inferred_tx(rows), [(DAY0 + 15, "20m"), (DAY0 + 90, "40m")])
 
 
 class TodayLevelTests(unittest.TestCase):
@@ -135,6 +148,22 @@ class RollingTests(unittest.TestCase):
         seen.clear()
         calibration.rolling(ss, lambda: [Spy()], min_train_days=3, origin="day")
         self.assertTrue(all(latest < t - t % 86400 for t, latest in seen))
+
+    def test_weather_known_at_the_origin_is_used(self):
+        got = []
+
+        class Spy:
+            name = "spy"
+
+            def fit(self, samples):
+                return self
+
+            def predict(self, band, t, sfi=None, kp=None):
+                got.append((t, sfi))
+                return calibration.Prediction(1.0)
+
+        calibration.rolling(make_samples(5), lambda: [Spy()], 3, "day", weather=lambda t0: (t0, 0))
+        self.assertTrue(all(sfi == t - t % 86400 for t, sfi in got))
 
     def test_today_level_gets_the_origin_as_its_clock(self):
         ss = shift_day(make_samples(6), 5, 2.0)
@@ -247,7 +276,8 @@ class ImportTests(unittest.TestCase):
             rows = st.db.execute("SELECT slot, snr, grid, dist_km FROM decodes ORDER BY freq").fetchall()
             self.assertEqual(tuple(rows[0]), (1796320050, 3, "JN06", None))
             self.assertEqual(tuple(rows[1]), (1796320050, -14, None, 2162.0))
-            self.assertEqual(importcsv.import_csv(path, st, replace=True), 2)
+            self.assertEqual(importcsv.import_csv(path, st, replace=True, infer_tx=True), 2)
+            self.assertEqual(st.db.execute("SELECT COUNT(*) FROM tx").fetchone()[0], 0)
             self.assertEqual(st.db.execute("SELECT COUNT(*) FROM decodes").fetchone()[0], 2)
 
 
@@ -283,6 +313,15 @@ class SettingTests(unittest.TestCase):
         self.assertGreater(new["hours"][15]["decodes"]["mid"], 1.5 * old["hours"][15]["decodes"]["mid"])
         self.assertIn("20m", self.svc(model="calibrated").calibration_report()["bands"] or {"20m": 1})
         self.assertEqual(len(new["hours"]), 24)
+
+    def test_refits_after_midnight(self):
+        s = self.svc(model="calibrated")
+        s.refresh()
+        first = s.fitted_at
+        self.now = DAY0 + 86400 + 60
+        s.refresh()
+        self.assertGreater(s.fitted_at, first)
+        self.assertEqual(s.model.today, DAY0 // 86400 + 1)
 
     def test_unknown_model_is_refused(self):
         with self.assertRaises(ValueError):

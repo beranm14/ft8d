@@ -83,11 +83,13 @@ def baselines(origin="day"):
     return out + [LastHour()] if origin == "hour" else out
 
 
-def rolling(samples, make_models, min_train_days=3, origin="day"):
+def rolling(samples, make_models, min_train_days=3, origin="day", weather=None):
     """[(sample, {model name: Prediction or None})] for every sample whose day has at least
     `min_train_days` earlier days with data. origin="day": each model sees only the days before
     (the forecast made at midnight); origin="hour": everything before the hour (the forecast as the
-    station refits it every hour). Models with a `clock` attribute are told the time of the origin."""
+    station refits it every hour). Models with a `clock` attribute are told the time of the origin.
+    weather: t -> (sfi, kp) known at time t, given to the models instead of the observed values of the
+    hour being forecast."""
     days = sorted({s.day for s in samples})
     first = days[min_train_days] if len(days) > min_train_days else None
     tests = {}
@@ -103,7 +105,8 @@ def rolling(samples, make_models, min_train_days=3, origin="day"):
                 m.clock = lambda t0=t0: t0
             m.fit(train)
         for s in tests[t0]:
-            out.append((s, {m.name: m.predict(s.band, s.t, s.sfi, s.kp) for m in models}))
+            sfi, kp = weather(t0) if weather else (s.sfi, s.kp)
+            out.append((s, {m.name: m.predict(s.band, s.t, sfi, kp) for m in models}))
     return out
 
 
@@ -210,6 +213,20 @@ def load(db_path, grid, cty_path=None, exposure="bridge"):
     return data.attach_weather(data.load_samples(st.db, grid_to_latlon(grid), cents, exposure=exposure), st)
 
 
+def known_weather(db_path):
+    """t -> (sfi, kp): the latest stored values at or before t."""
+    st = Store(db_path)
+    series = {k: data.Series(st.wx_series(k), step=True) for k in ("sfi", "kp")}
+
+    def at(t):
+        out = []
+        for k in ("sfi", "kp"):
+            se = series[k]
+            out.append(se.at(t) if se and se.t[0] <= t else None)
+        return tuple(out)
+    return at
+
+
 def model_factory(grid=None, origin="day", extra=()):
     from .models import Blend, Climatology, Empirical, Mix, Physics, TodayLevel
 
@@ -257,7 +274,7 @@ def main(argv=None):
         print(f"no VOACAP table: {e}", file=sys.stderr)
     make = model_factory(grid, a.origin)
     names = [m.name for m in make()]
-    rows = rolling(samples, make, a.min_train_days, a.origin)
+    rows = rolling(samples, make, a.min_train_days, a.origin, known_weather(a.db))
     lo = _day(a.test_from) if a.test_from else -1
     hi = _day(a.test_until) if a.test_until else 2 ** 31
     rows = [(s, p) for s, p in rows if lo <= s.day < hi]

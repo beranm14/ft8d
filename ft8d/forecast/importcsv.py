@@ -40,15 +40,27 @@ def rows_from_csv(f):
         yield tuple(_value(c, r.get(c)) for c in COLS)
 
 
-def import_csv(path, store, replace=False):
-    """Number of decodes inserted."""
+def inferred_tx(rows):
+    """(slot, band) of the slots we probably transmitted in: the one slot missing between two decoded
+    slots 30 s apart on the same band, as when the station transmits every other slot."""
+    slots = sorted({(r[0], r[1]) for r in rows if r[0] is not None})
+    return [(a + 15, ba) for (a, ba), (b, bb) in zip(slots, slots[1:]) if ba == bb and b - a == 30]
+
+
+def import_csv(path, store, replace=False, infer_tx=False):
+    """Number of decodes inserted. infer_tx: also fill the tx table from the gaps (inferred_tx), for
+    exports that come without it."""
     with _open(path) as f:
         rows = list(rows_from_csv(f))
     with store.db:
         if replace:
             store.db.execute("DELETE FROM decodes")
+            if infer_tx:
+                store.db.execute("DELETE FROM tx WHERE reason = 'inferred'")
         store.db.executemany(f"INSERT INTO decodes ({', '.join(COLS)}) VALUES ({', '.join('?' * len(COLS))})",
                              rows)
+        if infer_tx:
+            store.db.executemany("INSERT INTO tx (slot, band, reason) VALUES (?, ?, 'inferred')", inferred_tx(rows))
     return len(rows)
 
 
@@ -57,8 +69,10 @@ def main(argv=None):
     ap.add_argument("csv")
     ap.add_argument("--db", required=True)
     ap.add_argument("--replace", action="store_true", help="delete the decodes already in the database first")
+    ap.add_argument("--infer-tx", action="store_true",
+                    help="mark the slot between two decoded slots 30 s apart as one we transmitted in")
     a = ap.parse_args(argv)
-    n = import_csv(a.csv, Store(a.db), a.replace)
+    n = import_csv(a.csv, Store(a.db), a.replace, a.infer_tx)
     print(f"{n} decodes imported into {a.db}")
 
 

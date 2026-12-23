@@ -208,7 +208,7 @@ def main():
     for origin in ("day", "hour"):
         make = C.model_factory(g, origin)
         names = [m.name for m in make()]
-        rows = C.rolling(samples, make, origin=origin)
+        rows = C.rolling(samples, make, origin=origin, weather=C.known_weather(a.db))
         held = [(s, p) for s, p in rows if s.day >= lo]
         res = C.report(held, names, [m.name for m in C.baselines(origin)])
         allres[origin] = res
@@ -220,7 +220,7 @@ def main():
         else:
             skill_bars(res, a.out, "Day ahead (fitted at midnight), held-out days 15–23 Dec", "fig2a-error-day-ahead.png")
     bridge = C.load(a.db, a.grid, a.cty, exposure="bridge")
-    rows = C.rolling(bridge, C.model_factory(g, "day"), origin="day")
+    rows = C.rolling(bridge, C.model_factory(g, "day"), origin="day", weather=C.known_weather(a.db))
     allres["day_bridge_all"] = C.report(rows, [m.name for m in C.model_factory(g, "day")()])
     direction_distance(allres["day_bridge_all"], a.out)
     checks, ratio = bandcheck.load(Store(a.db).db)
