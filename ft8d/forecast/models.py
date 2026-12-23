@@ -5,6 +5,7 @@ expected decodes per hour of listening, the SNR quantiles of what is decoded, th
 distance, and the expected decodes in each cell of the polar grid (cells.py)."""
 
 import math
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -287,3 +288,73 @@ class Mix:
         return Prediction(avg(a.rate, b.rate), avg(a.snr_p10, b.snr_p10), avg(a.snr_p50, b.snr_p50),
                           avg(a.snr_p90, b.snr_p90), avg(a.dist_max, b.dist_max), cells, n,
                           b.decodes_per_station if b.rate else a.decodes_per_station)
+
+
+class TodayLevel:
+    """Another model's forecast scaled by how the day has gone so far on the band: decodes heard
+    in the earlier hours of today against what the model expected for them, (heard + prior) /
+    (expected + prior), trusted more the longer we listened (h / (h + half_h)); the SNR quantiles
+    move by the same share of today's median-SNR error. The model is fitted on everything up to
+    now (with exclude_today: on the days before today only). The defaults were chosen on the first
+    half of December's decodes and checked on the second half (docs/forecast-calibration.md)."""
+
+    name = "calibrated"
+
+    def __init__(self, base, half_h=0.25, prior=50.0, cap=3.0, exclude_today=False, snr=True, clock=None):
+        self.base = base
+        self.half_h = half_h
+        self.prior = prior
+        self.cap = cap
+        self.exclude_today = exclude_today
+        self.snr = snr
+        self.clock = clock or time.time
+
+    def fit(self, samples):
+        self.today = int(self.clock() // 86400)
+        train = [s for s in samples if s.day < self.today] if self.exclude_today else samples
+        self.base.fit(train or samples)
+        self.seen = {}
+        for s in samples:
+            if s.day == self.today:
+                self.seen.setdefault(s.band, []).append(s)
+        self._level = {}
+        return self
+
+    def level(self, band, t):
+        """(rate factor, SNR shift in dB) for the band in the hour starting at or containing t."""
+        hour = t - t % HOUR
+        key = (band, hour)
+        if key in self._level:
+            return self._level[key]
+        heard = expected = hours = 0.0
+        dsnr = []
+        for s in self.seen.get(band, []):
+            if s.t < hour:
+                p = self.base.predict(band, s.t, s.sfi, s.kp)
+                heard += s.decodes
+                expected += (p.rate or 0.0) * s.exposure
+                hours += s.exposure
+                if s.snr_p50 is not None and p.snr_p50 is not None:
+                    dsnr.append((s.exposure, s.snr_p50 - p.snr_p50))
+        f, shift = 1.0, 0.0
+        if hours > 0:
+            w = hours / (hours + self.half_h)
+            f = math.exp(w * math.log((heard + self.prior) / (expected + self.prior)))
+            f = min(self.cap, max(1.0 / self.cap, f))
+            if self.snr and dsnr:
+                shift = w * sum(e * d for e, d in dsnr) / sum(e for e, _ in dsnr)
+        self._level[key] = (f, shift)
+        return f, shift
+
+    def predict(self, band, t, sfi=None, kp=None):
+        p = self.base.predict(band, t, sfi, kp)
+        if t // 86400 != self.today:
+            return p
+        f, shift = self.level(band, t)
+        if f == 1.0 and shift == 0.0:
+            return p
+
+        def mv(v):
+            return None if v is None else v + shift
+        return Prediction(None if p.rate is None else p.rate * f, mv(p.snr_p10), mv(p.snr_p50), mv(p.snr_p90),
+                          p.dist_max, [v * f for v in p.cells], p.n_eff, p.decodes_per_station)

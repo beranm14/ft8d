@@ -10,6 +10,8 @@ from .cells import cell_of
 HOUR = 3600
 LISTEN_BRIDGE_S = 300
 MIN_EXPOSURE_H = 0.15
+SLOT_S = 15
+EXPOSURES = ("bridge", "rx")
 
 
 class SampleSet(list):
@@ -50,12 +52,21 @@ class Sample:
         return self.decodes / self.exposure
 
 
-def exposure_hours(db, t0=0, t1=2 ** 40):
-    """{(band, hour start): hours listened}. The station does not record when it listens, so a
-    slot with a decode counts as listening until the next slot with one, up to 5 minutes."""
+def exposure_hours(db, t0=0, t1=2 ** 40, mode="bridge"):
+    """{(band, hour start): hours listened}. The station does not record when it listens.
+    bridge: a slot with a decode counts as listening until the next slot with one, up to 5 minutes
+    (our own transmit slots count as listening).
+    rx: every slot with a decode counts as 15 s of listening, nothing else."""
     out = {}
     rows = db.execute("SELECT DISTINCT slot, band FROM decodes WHERE slot >= ? AND slot < ? ORDER BY slot",
                       (int(t0), int(t1))).fetchall()
+    if mode == "rx":
+        for slot, band in rows:
+            k = (band, slot - slot % HOUR)
+            out[k] = out.get(k, 0.0) + SLOT_S / HOUR
+        return out
+    if mode != "bridge":
+        raise ValueError(f"exposure must be one of {EXPOSURES}")
     for i, (slot, band) in enumerate(rows):
         nxt = rows[i + 1][0] if i + 1 < len(rows) else slot + 15
         dur = min(nxt - slot, LISTEN_BRIDGE_S)
@@ -78,11 +89,12 @@ def _quantile(sorted_vals, q):
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (i - lo)
 
 
-def load_samples(db, my_ll, centroids=None, t0=0, t1=2 ** 40, min_exposure=MIN_EXPOSURE_H):
+def load_samples(db, my_ll, centroids=None, t0=0, t1=2 ** 40, min_exposure=MIN_EXPOSURE_H, exposure="bridge"):
     """Samples for every band-hour with at least `min_exposure` hours of listening.
-    centroids: {country name: (lat, lon)}, to place decodes that carry no grid."""
+    centroids: {country name: (lat, lon)}, to place decodes that carry no grid.
+    exposure: how listening time is counted, see exposure_hours."""
     centroids = centroids or {}
-    expo = exposure_hours(db, t0, t1)
+    expo = exposure_hours(db, t0, t1, exposure)
     acc = {}
     where_cache = {}
 

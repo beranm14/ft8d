@@ -26,8 +26,8 @@ DAY = 86400
 
 
 class Persistence:
-    """Repeat an earlier observation of the same band and UTC hour: `lag` days back exactly, or with
-    lag=None the most recent earlier day that has one."""
+    """Repeat an earlier observation of the same band and UTC hour: `lag` days back exactly (or up
+    to `tolerance` days off), with lag=None the most recent earlier day that has one."""
 
     def __init__(self, name, lag=None, tolerance=0):
         self.name = name
@@ -52,29 +52,57 @@ class Persistence:
         return None
 
     def predict(self, band, t, sfi=None, kp=None):
-        s = self._find(band, t // DAY, (t % DAY) // 3600)
-        if s is None:
-            return None
-        return Prediction(s.rate, s.snr_p10, s.snr_p50, s.snr_p90, s.dist_max,
-                          [s.cells.get(c, 0) / s.exposure for c in range(N_CELLS)])
+        return as_prediction(self._find(band, t // DAY, (t % DAY) // 3600))
 
 
-def baselines():
-    return [Persistence("yesterday", 1), Persistence("last week", 7, tolerance=1), Persistence("last seen")]
+class LastHour:
+    """Repeat the latest earlier band-hour of the same band and day (only with origin="hour")."""
+
+    name = "last hour"
+
+    def fit(self, samples):
+        self.by_band = {}
+        for s in samples:
+            self.by_band.setdefault(s.band, []).append(s)
+        return self
+
+    def predict(self, band, t, sfi=None, kp=None):
+        prev = [s for s in self.by_band.get(band, []) if s.day == t // DAY and s.t < t]
+        return as_prediction(max(prev, key=lambda s: s.t) if prev else None)
 
 
-def rolling(samples, make_models, min_train_days=3):
+def as_prediction(s):
+    if s is None:
+        return None
+    return Prediction(s.rate, s.snr_p10, s.snr_p50, s.snr_p90, s.dist_max,
+                      [s.cells.get(c, 0) / s.exposure for c in range(N_CELLS)])
+
+
+def baselines(origin="day"):
+    out = [Persistence("yesterday", 1), Persistence("last week", 7, tolerance=1), Persistence("last seen")]
+    return out + [LastHour()] if origin == "hour" else out
+
+
+def rolling(samples, make_models, min_train_days=3, origin="day"):
     """[(sample, {model name: Prediction or None})] for every sample whose day has at least
-    `min_train_days` earlier days with data; each model sees only the earlier days."""
+    `min_train_days` earlier days with data. origin="day": each model sees only the days before
+    (the forecast made at midnight); origin="hour": everything before the hour (the forecast as the
+    station refits it every hour). Models with a `clock` attribute are told the time of the origin."""
     days = sorted({s.day for s in samples})
+    first = days[min_train_days] if len(days) > min_train_days else None
+    tests = {}
+    for s in samples:
+        if first is not None and s.day >= first:
+            tests.setdefault(s.day * DAY if origin == "day" else s.t, []).append(s)
     out = []
-    for i, d in enumerate(days):
-        if i < min_train_days:
-            continue
-        train = [s for s in samples if s.day < d]
-        test = [s for s in samples if s.day == d]
-        models = [m.fit(train) for m in make_models()]
-        for s in test:
+    for t0 in sorted(tests):
+        train = [s for s in samples if s.t < t0]
+        models = make_models()
+        for m in models:
+            if hasattr(m, "clock"):
+                m.clock = lambda t0=t0: t0
+            m.fit(train)
+        for s in tests[t0]:
             out.append((s, {m.name: m.predict(s.band, s.t, s.sfi, s.kp) for m in models}))
     return out
 
@@ -155,13 +183,12 @@ def common(rows, names):
     return [(s, p) for s, p in rows if all(p.get(n) is not None for n in names)]
 
 
-def report(rows, names, ref="climatology"):
-    """{"common": {...}, "own": {...}, "by_band": {...}, "breakdown": {...}}."""
-    both = common(rows, names)
-    out = {"common_band_hours": len(both), "common": {}, "own": {}, "by_band": {}, "breakdown": {}}
+def report(rows, names, baselines=(), ref="climatology"):
+    """Scores of every model on the band-hours it can answer ("own"), per band, broken down, and
+    for each naive forecast every model on just the band-hours that forecast can answer ("versus")."""
+    out = {"band_hours": len(rows), "days": len({s.day for s, _ in rows}), "own": {}, "by_band": {},
+           "breakdown": {}, "versus": {}}
     for n in names:
-        if both:
-            out["common"][n] = scores(both, n, ref)
         own = common(rows, [n, ref])
         if own:
             out["own"][n] = scores(own, n, ref)
@@ -170,24 +197,29 @@ def report(rows, names, ref="climatology"):
             rb = [(s, p) for s, p in own if s.band == b]
             if rb:
                 out["by_band"].setdefault(b, {})[n] = scores(rb, n, ref)
+    for bl in baselines:
+        sub = common(rows, [bl, ref])
+        if len(sub) >= 3:
+            out["versus"][bl] = {n: scores(sub, n, ref) for n in names if all(p.get(n) is not None for _, p in sub)}
     return out
 
 
-def load(db_path, grid, cty_path=None):
+def load(db_path, grid, cty_path=None, exposure="bridge"):
     st = Store(db_path)
     cents = data.centroids_from_cty(Cty(cty_path)) if cty_path else {}
-    return data.attach_weather(data.load_samples(st.db, grid_to_latlon(grid), cents), st)
+    return data.attach_weather(data.load_samples(st.db, grid_to_latlon(grid), cents, exposure=exposure), st)
 
 
-def model_factory(grid=None, extra=()):
-    from .models import Blend, Climatology, Empirical, Mix, Physics
+def model_factory(grid=None, origin="day", extra=()):
+    from .models import Blend, Climatology, Empirical, Mix, Physics, TodayLevel
 
     def make():
         ms = [Climatology(), Empirical()]
         if grid is not None:
-            ms += [Physics(grid), Blend(grid), Mix([Empirical(shrink=0.0), Blend(grid)], k=4.0)]
+            ms += [Physics(grid), Blend(grid), Mix([Empirical(shrink=0.0), Blend(grid)], k=4.0),
+                   TodayLevel(Mix([Empirical(shrink=0.0), Blend(grid)], k=4.0))]
         ms += [f(grid) for f in extra]
-        return ms + baselines()
+        return ms + baselines(origin)
     return make
 
 
@@ -210,26 +242,43 @@ def main(argv=None):
     ap.add_argument("--cty")
     ap.add_argument("--voacap")
     ap.add_argument("--min-train-days", type=int, default=3)
+    ap.add_argument("--origin", choices=("day", "hour"), default="day")
+    ap.add_argument("--exposure", choices=data.EXPOSURES, default="bridge")
+    ap.add_argument("--test-from", help="score only days from this date (YYYY-MM-DD); earlier days still train")
+    ap.add_argument("--test-until", help="score only days before this date (YYYY-MM-DD)")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
-    samples = load(a.db, a.grid, a.cty)
+    samples = load(a.db, a.grid, a.cty, a.exposure)
     grid = None
     try:
         from .physics import VoacapGrid
         grid = VoacapGrid.load(a.voacap)
     except (ImportError, OSError) as e:
         print(f"no VOACAP table: {e}", file=sys.stderr)
-    make = model_factory(grid)
+    make = model_factory(grid, a.origin)
     names = [m.name for m in make()]
-    rows = rolling(samples, make, a.min_train_days)
-    res = report(rows, names)
+    rows = rolling(samples, make, a.min_train_days, a.origin)
+    lo = _day(a.test_from) if a.test_from else -1
+    hi = _day(a.test_until) if a.test_until else 2 ** 31
+    rows = [(s, p) for s, p in rows if lo <= s.day < hi]
+    bls = [m.name for m in baselines(a.origin)]
+    res = report(rows, names, bls)
+    res["settings"] = {"origin": a.origin, "exposure": a.exposure, "test_from": a.test_from,
+                       "test_until": a.test_until, "min_train_days": a.min_train_days}
     print(f"{len(samples)} band-hours on {len({s.day for s in samples})} days; {len(rows)} forecast "
-          f"(rolling origin), {res['common_band_hours']} answered by every model\n")
-    print("Common band-hours:\n" + fmt_table(res["common"]))
-    print("\nEach model on the band-hours it can answer:\n" + fmt_table(res["own"]))
+          f"on {res['days']} days (origin: {a.origin}, exposure: {a.exposure})\n")
+    print("Each model on the band-hours it can answer:\n" + fmt_table(res["own"]))
+    for bl, r in res["versus"].items():
+        print(f"\nOnly the band-hours that '{bl}' can answer:\n" + fmt_table(r))
     if a.json:
         with open(a.json, "w") as f:
             json.dump(res, f, indent=1)
+
+
+def _day(iso):
+    import datetime
+    d = datetime.date.fromisoformat(iso)
+    return (d - datetime.date(1970, 1, 1)).days
 
 
 if __name__ == "__main__":
