@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from ft8d import config
-from ft8d.forecast import calibration, data, importcsv
+from ft8d.forecast import bandcheck, calibration, data, importcsv
 from ft8d.forecast.models import Empirical, Mix, Blend, TodayLevel
 from ft8d.forecast.service import ForecastService
 from ft8d.store import Store
@@ -158,6 +158,80 @@ class RollingTests(unittest.TestCase):
         self.assertEqual(res["versus"]["last week"]["mix"]["band_hours"], 72)
         self.assertEqual(set(res["breakdown"]["mix"]["sector"]), {"N", "NE", "E", "SE", "S", "SW", "W", "NW"})
         self.assertIn("calibrated", calibration.fmt_table(res["own"]))
+
+
+def stay(db, band, t0, n_slots, step, calls_per_slot, prefix):
+    """n_slots decoded slots from t0, every `step` seconds, each with distinct calls; returns the end."""
+    for k in range(n_slots):
+        for j in range(calls_per_slot):
+            db.execute("INSERT INTO decodes (slot, band, snr, from_call) VALUES (?,?,?,?)",
+                       (t0 + step * k, band, -5, f"{prefix}{(k * calls_per_slot + j) % 40}"))
+    return t0 + step * n_slots
+
+
+class BandCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(os.path.join(self.tmp.name, "t.db"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def history(self):
+        db = self.store.db
+        for d in range(3):
+            t = DAY0 + d * 86400 + 9 * 3600
+            for _ in range(3):
+                t = stay(db, "20m", t, 60, 30, 3, f"D{d}A")
+                t = stay(db, "40m", t, 8, 15, 6, f"D{d}B")
+        return db
+
+    def test_finds_checks_and_counts(self):
+        db = self.history()
+        segs = bandcheck.segments(db)
+        checks = bandcheck.find_checks(segs)
+        self.assertEqual(len(checks), 9)
+        c = checks[0]
+        self.assertEqual((c["home"], c["other"], c["moved"]), ("20m", "40m", False))
+        self.assertEqual(c["consecutive"], {"20m": False, "40m": True})
+        self.assertEqual(len(c["calls"]["20m"]), 24)
+        self.assertEqual(len(c["calls"]["40m"]), 40)
+
+    def test_parity_ratio_and_fair_counts(self):
+        db = self.store.db
+        t = stay(db, "20m", DAY0 + 9 * 3600, 8, 15, 4, "C")
+        stay(db, "20m", t, 8, 30, 2, "C")
+        segs = bandcheck.segments(db)
+        r = bandcheck.parity_ratio(segs, bandcheck.first_heard(db))
+        self.assertAlmostEqual(r["stations"]["ratio"], 2.0)
+        checks = bandcheck.score_checks([{"t": DAY0, "home": "20m", "other": "40m",
+                                          "calls": {"20m": {"A", "B"}, "40m": {"C", "D", "E"}},
+                                          "consecutive": {"20m": False, "40m": True}, "moved": False}],
+                                        {}, {"stations": {"ratio": 2.0}, "new": {"ratio": 2.0}})
+        c = checks[0]
+        self.assertEqual(c["raw"]["stations"], {"20m": 2, "40m": 3})
+        self.assertEqual(c["fair"]["stations"], {"20m": 4.0, "40m": 3})
+        self.assertEqual(bandcheck.rule_current(c, "stations", {}), "20m")
+        self.assertEqual(bandcheck.rule_fair_higher(c, "stations", {}), "20m")
+
+    def test_new_counts_only_calls_unheard_on_earlier_days(self):
+        db = self.history()
+        checks, _ = bandcheck.load(db)
+        self.assertEqual(checks[0]["raw"]["new"], checks[0]["raw"]["stations"])
+        db.execute("INSERT INTO decodes (slot, band, snr, from_call) VALUES (?,?,?,?)", (DAY0 - 86400, "40m", -5, "D0B0"))
+        checks, _ = bandcheck.load(db)
+        self.assertEqual(checks[0]["raw"]["new"]["40m"], checks[0]["raw"]["stations"]["40m"] - 1)
+
+    def test_evaluate_scores_rules_against_the_oracle(self):
+        checks, _ = bandcheck.load(self.history())
+        res = bandcheck.evaluate(checks)
+        self.assertEqual(res["intervals"], 6)
+        st = res["stations"]
+        self.assertEqual(st["oracle"]["share_of_oracle"], 1.0)
+        self.assertGreaterEqual(st["oracle"]["total"], max(v["total"] for v in st.values()))
+        self.assertEqual(st["always 40m"]["share_of_oracle"], 1.0)
+        self.assertLess(st["never move"]["share_of_oracle"], 1.0)
+        self.assertIsNotNone(st["fair count, no margin"]["vs_first_90pct"])
 
 
 class ImportTests(unittest.TestCase):
