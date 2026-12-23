@@ -90,7 +90,7 @@ DEFAULTS = {
     },
     "forecast": {
         "model": "mix",              # mix: history + calibrated VOACAP | calibrated: mix scaled by how
-                                     # today has gone so far, listening counted per received slot
+                                     # today has gone so far, our TX slots not counted as listening
     },
     "pskreporter": {
         "upload": False,             # report what we decode to pskreporter.info

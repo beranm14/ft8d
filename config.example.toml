@@ -76,7 +76,7 @@ storm_kp = 5                    # at this Kp or above, band checks count 20 m an
 
 [forecast]
 model = "mix"                   # mix: own history + VOACAP calibrated on it | calibrated: the same, scaled
-                                # by how today has gone so far, listening counted per received slot
+                                # by how today has gone so far, our transmit slots not counted as listening
 
 [pskreporter]
 upload = false                  # send what we decode to pskreporter.info (like WSJT-X does)

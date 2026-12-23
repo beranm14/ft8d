@@ -41,7 +41,7 @@ a table lookup, no VOACAP run.
 
 December 2026 check against 229,001 real decodes, with persistence baselines, direction/distance
 breakdowns and a replay of the band checks: `docs/forecast-calibration.md`. It led to an optional model,
-`[forecast] model = "calibrated"` (default `mix`): listening counted per received slot, and the rest of today
+`[forecast] model = "calibrated"` (default `mix`): our transmit slots no longer counted as listening, and the rest of today
 scaled by how today has gone so far (`TodayLevel` in `models.py`). Tools: `python -m ft8d.forecast.importcsv`,
 `python -m ft8d.forecast.calibration`, `python -m ft8d.forecast.bandcheck`.
 

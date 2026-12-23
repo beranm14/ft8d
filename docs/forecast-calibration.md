@@ -4,20 +4,21 @@ What the station's own decodes say about the Forecast tab, and what was changed 
 
 **Data.** 229,001 decodes from 3 to 23 Dec 2026 (16 days with data, G90 with the end-fed wire, JO70),
 20 m and 40 m, almost all between 06 and 20 UTC. The station ran in `hop_mode = "best"`: about 30 minutes
-on one band, then a 2-minute check of the other. That leaves 81 band-hours with at least 9 minutes of
-listening (92 when transmit slots count as listening). Space weather from the GFZ Potsdam file: the solar
+on one band, then a 2-minute check of the other. That leaves about 90 band-hours with at least 9 minutes
+of listening. Space weather from the GFZ Potsdam file: the solar
 flux fell from 137 to 82 over the month, Kp stayed quiet (0–4.7).
 
 **Method.** Every forecast is made only from data before it. *Day ahead*: fitted at midnight, as the
 Forecast tab shows the day. *Hour ahead*: refitted every hour with everything up to then, as the station
 does (`ForecastService.refresh`). Parameters of the new model were chosen on the forecasts for 6–13 Dec;
-all numbers below are for the held-out days 15–23 Dec (44 band-hours, 8 days) unless they say otherwise.
+all numbers below are for the held-out days 15–23 Dec (45 band-hours, 8 days) unless they say otherwise.
+The models get only the solar flux and Kp known at the time the forecast is made.
 "Skill" is 1 − (squared error ÷ squared error of the band's plain average): 0 = no better than the
 average, 1 = perfect. The naive forecasts are *same as yesterday* (same band and UTC hour the day before),
 *same hour last week* (6–8 days before), *same as last time* (the latest earlier day with that band-hour)
 and *same as last hour* (the previous hour on the same band and day; hour ahead only).
 
-Re-run everything: `python -m ft8d.forecast.importcsv decodes.csv.gz --db copy.db`, then
+Re-run everything: `python -m ft8d.forecast.importcsv decodes.csv.gz --db copy.db --infer-tx`, then
 `python -m ft8d.wxarchive --db copy.db`, then
 `python -m ft8d.forecast.calibration --db copy.db --grid JO70CB --cty cty.dat --origin hour --exposure rx --test-from 2026-12-15`,
 `python -m ft8d.forecast.bandcheck --db copy.db` and `python docs/calibration/make_charts.py --db copy.db --cty cty.dat --out docs/calibration`.
@@ -33,26 +34,28 @@ so they are hard to forecast from the hour of day and the solar flux alone.
 **Listening time was counted wrongly for this purpose.** The station does not record when it listens, so
 ft8d counts each decoded slot as listening until the next one (up to 5 minutes). While it transmits every
 other slot, the transmit slots count as listening too, and the "decodes per hour" then depends on how much
-it transmitted. Counted per received slot instead (15 s per slot with decodes), the numbers become
-forecastable: day ahead, the current model's typical miss drops from a factor 1.29 to 1.13 and its skill
-from 0.01 to 0.38.
+it transmitted. Without our transmit slots (from the `tx` table; the December export has none, so a slot
+missing between two decoded slots 30 s apart is taken as a transmit slot), the numbers become
+forecastable: day ahead, the current model's typical miss drops from a factor 1.29 to 1.19 and its skill
+from 0.05 to 0.36. (Strictly these are two different quantities, each scored against its own band
+average; the point is that the second one can be forecast and the first cannot.)
 
 ![errors day ahead](calibration/fig2a-error-day-ahead.png)
 
-Day ahead (listening per received slot), held-out days:
+Day ahead (transmit slots not counted as listening), held-out days:
 
 | forecast | band-hours | error, decodes/h | typical miss (×) | skill | cell AUC |
 |---|---|---|---|---|---|
-| band average | 44 | 1161 | 1.20 | 0 | 0.948 |
-| own history (empirical) | 44 | 1055 | 1.18 | 0.07 | 0.954 |
-| VOACAP alone | 44 | 865 | 1.14 | 0.38 | 0.894 |
-| **mix (what ft8d uses)** | 44 | **812** | 1.13 | **0.38** | **0.958** |
-| same as yesterday | 9 | 1391 | 1.26 | −0.25 | 0.881 |
-| same hour last week | 28 | 1301 | 1.22 | −0.76 | 0.910 |
-| same as last time | 41 | 1196 | 1.20 | −0.26 | 0.906 |
+| band average | 45 | 1339 | 1.25 | 0 | 0.948 |
+| own history (empirical) | 45 | 1249 | 1.23 | 0.16 | 0.954 |
+| VOACAP alone | 45 | 1378 | 1.26 | −0.13 | 0.876 |
+| **mix (what ft8d uses)** | 45 | **1043** | 1.19 | **0.36** | **0.958** |
+| same as yesterday | 9 | 1566 | 1.30 | −1.82 | 0.881 |
+| same hour last week | 29 | 1660 | 1.30 | −0.77 | 0.908 |
+| same as last time | 42 | 1481 | 1.27 | −0.28 | 0.907 |
 
-On the band-hours each naive forecast can answer, the mix beats it: 1037 vs 1392 decodes/h against
-yesterday (9 band-hours), 778 vs 1301 against last week (28), 788 vs 1196 against last time (41).
+On the band-hours each naive forecast can answer, the mix beats it: 973 vs 1566 decodes/h against
+yesterday (9 band-hours), 941 vs 1660 against last week (29), 1024 vs 1481 against last time (42).
 The naive forecasts are worse than the plain band average: yesterday's hour is a noisy sample.
 
 **The day itself matters most.** A busy morning is followed by a busy afternoon. Scaling the forecast for
@@ -63,22 +66,23 @@ earlier hours, trusted more the longer we listened) gives, hour ahead:
 
 | forecast (hour ahead) | band-hours | error, decodes/h | typical miss (×) | skill | SNR median error dB |
 |---|---|---|---|---|---|
-| mix (what ft8d uses) | 44 | 773 | 1.13 | 0.42 | 1.4 |
-| **calibrated (new)** | 44 | **643** | 1.11 | **0.55** | **1.2** |
-| on the 29 band-hours that have a previous hour: mix | 29 | 768 | 1.12 | 0.34 | 1.5 |
-| calibrated | 29 | **570** | 1.09 | **0.59** | 1.1 |
-| same as last hour | 29 | 624 | 1.10 | 0.58 | 1.1 |
+| mix (what ft8d uses) | 45 | 1043 | 1.19 | 0.33 | 1.6 |
+| **calibrated (new)** | 45 | **908** | 1.16 | **0.41** | **1.3** |
+| on the 30 band-hours that have a previous hour: mix | 30 | 1109 | 1.20 | 0.26 | 1.7 |
+| calibrated | 30 | 908 | 1.16 | **0.38** | 1.3 |
+| same as last hour | 30 | **898** | 1.16 | 0.24 | 1.3 |
 
 ![scatter](calibration/fig1b-hour-ahead-scatter.png)
 
-The calibrated forecast is as good as "same as last hour" on the totals, while keeping the model's
-direction and distance picture (cell AUC 0.961 against 0.928 for last hour's map). Per band, hour ahead:
-20 m 655 → 570 decodes/h (skill 0.57 → 0.64), 40 m 893 → 718 (0.26 → 0.46). With the old way of counting
-listening the same correction still helps (skill 0.07 → 0.35, error 954 → 761).
+The calibrated forecast is as good as "same as last hour" on the totals (and better on the large
+misses, which the skill weighs most), while keeping the model's direction and distance picture (cell AUC
+0.968 against 0.928 for last hour's map). Per band, hour ahead: 20 m 734 → 674 decodes/h (skill
+0.39 → 0.46), 40 m 1338 → 1133 (0.31 → 0.39). With the old way of counting listening the same correction
+helps even more (skill 0.07 → 0.35, error 955 → 764).
 
 One surprise: on 20 m, VOACAP alone (one scale factor) forecasts the day-ahead totals best
-(skill 0.70 against 0.58 for the mix). The solar flux fell all month, and VOACAP knows what lower flux does
-to 20 m, while the history has not seen such low flux yet. On 40 m VOACAP alone has no skill (0.04).
+(skill 0.53 against 0.42 for the mix). The solar flux fell all month, and VOACAP knows what lower flux does
+to 20 m, while the history has not seen such low flux yet. On 40 m VOACAP alone is worse than the band average (−0.39).
 Its map is poor on both bands (next section), so this was not used.
 
 ## 2. Direction and distance
@@ -96,10 +100,9 @@ more than 15 %, except the farthest ring (16,000 km), which it underrates by hal
 
 Whether the forecast knows *when* each distance opens (correlation over band-hours, hour ahead,
 6–23 Dec): near Europe it does (r 0.7–0.8 under 1,000 km), and on 40 m the calibrated VOACAP shape
-knows best when 1,000–2,000 km and 4,000–10,000 km open (r 0.81 and 0.74, against 0.72 and 0.56
-for the mix).
-On 20 m 2,000–4,000 km and over 10,000 km are barely predictable by anything (r ≤ 0.35); these are
-the openings that only a live look (PSK Reporter, the waterfall) can tell. Per-ring weights between
+knows best when 1,000–2,000 km and 4,000–10,000 km open (r 0.69 and 0.69, against 0.59 and 0.55
+for the mix). On 20 m 2,000–4,000 km is barely predictable by anything (r ≤ 0.27) and over 10,000 km
+only weakly (r ≈ 0.4); these are the openings that only a live look (PSK Reporter, the waterfall) can tell. Per-ring weights between
 history and VOACAP were tried (Poisson deviance per cell, choices 0–1 in steps of 0.25): on 6–13 Dec the
 mix's n/(n+4) weight was within a few percent of the best fixed weight in every ring, so it was left alone.
 
@@ -112,13 +115,18 @@ model = "mix"         # default, unchanged
 ```
 
 `calibrated` = the same mix, with two changes:
-1. listening counted per received slot (`data.load_samples(..., exposure="rx")`), also for the
-   "today so far" comparison, so the numbers mean "decodes per hour of listening";
+1. our own transmit slots (the `tx` table) no longer count as listening
+   (`data.load_samples(..., exposure="rx")`), also for the "today so far" comparison, so the numbers mean
+   "decodes per hour of listening"; quiet slots without decodes still count, as before;
 2. `TodayLevel`: for today's hours the forecast is multiplied by
    ((decodes heard + 50) ÷ (decodes forecast + 50)) ^ (h ÷ (h + 0.25)), h = hours listened today on the
    band, capped at 3× either way; the SNR quantiles move by the same share of today's median-SNR error.
-   Other days are untouched. The 0.25 h and the prior of 50 decodes were chosen on 6–13 Dec
-   (the results hardly depend on the prior; the shorter the half-trust time, the better).
+   Other days are untouched. The model it scales is fitted on everything up to now, today included, so
+   "forecast" for today's earlier hours is partly in-sample and the correction is milder than the formula
+   suggests; fitting it on earlier days only (`exclude_today=True`) was tried and was worse on 6–13 Dec.
+   The 0.25 h and the prior of 50 decodes were chosen on 6–13 Dec (the results hardly depend on the
+   prior; the shorter the half-trust time, the better). The station refits at the first request after
+   midnight, so a new day starts uncorrected.
 
 Consequences to know: with `calibrated` the "today so far vs forecast" ratio is close to 1 by design
 (the forecast already follows today), and the numbers are about twice those of `mix` while the station
@@ -165,11 +173,15 @@ column favours checking over sitting on 40 m.
 
 ## Caveats
 
-- Three weeks, 8 held-out days, 44 held-out band-hours: differences of a few percent are noise; the
-  improvements claimed above (calibrated vs mix hour ahead, listening per received slot) are large and
+- Three weeks, 8 held-out days, 45 held-out band-hours: differences of a few percent are noise; the
+  improvements claimed above (calibrated vs mix hour ahead, transmit slots not counted as listening) are clear and
   hold on both bands and in both halves of the month.
 - The decodes are what *this* station heard with *this* antenna; the export has no transmit log, so
   transmit slots are inferred from gaps between decoded slots.
 - Slots without any decode are invisible: a dead band looks like no listening, not like zero decodes.
   In daytime on 20 m and 40 m this hardly happens (25–37 decodes per slot).
-- The band-choice replay values the unchosen band only from the 8-slot snapshots at the checks.
+- The band-choice replay values the unchosen band only from the 8-slot snapshots at the checks; the
+  1.43× parity ratio and "always 40 m" use the whole month (hindsight), which slightly flatters the rules
+  that use them.
+- The backtest uses the GFZ Kp of the 3-hour interval that contains the forecast origin, which is only
+  final after the interval; Kp stayed quiet all month, so this hardly matters.
