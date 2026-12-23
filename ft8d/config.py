@@ -88,6 +88,10 @@ DEFAULTS = {
         "max_km": 1000,              # auto: ignore ionosondes farther away than this
         "storm_kp": 5,               # band checks count 20 m and up 30 % less at this Kp or above
     },
+    "forecast": {
+        "model": "mix",              # mix: history + calibrated VOACAP | calibrated: mix scaled by how
+                                     # today has gone so far, listening counted per received slot
+    },
     "pskreporter": {
         "upload": False,             # report what we decode to pskreporter.info
         "antenna": "",

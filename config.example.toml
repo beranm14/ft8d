@@ -74,6 +74,10 @@ ionosonde = "auto"              # or a station code from prop.kc2g.com, e.g. "DB
 max_km = 1000                   # auto: ignore ionosondes farther away than this
 storm_kp = 5                    # at this Kp or above, band checks count 20 m and up 30 % less
 
+[forecast]
+model = "mix"                   # mix: own history + VOACAP calibrated on it | calibrated: the same, scaled
+                                # by how today has gone so far, listening counted per received slot
+
 [pskreporter]
 upload = false                  # send what we decode to pskreporter.info (like WSJT-X does)
 antenna = ""
