@@ -39,6 +39,12 @@ Re-run: `python -m ft8d.forecast.backtest --db ft8d.db --grid JO70CB --json out.
 The fit is refreshed at most once an hour (`ForecastService.refresh`); the station only does a regression and
 a table lookup, no VOACAP run.
 
+December 2026 check against 229,001 real decodes, with persistence baselines, direction/distance
+breakdowns and a replay of the band checks: `docs/forecast-calibration.md`. It led to an optional model,
+`[forecast] model = "calibrated"` (default `mix`): listening counted per received slot, and the rest of today
+scaled by how today has gone so far (`TodayLevel` in `models.py`). Tools: `python -m ft8d.forecast.importcsv`,
+`python -m ft8d.forecast.calibration`, `python -m ft8d.forecast.bandcheck`.
+
 Caveat: 20 days of history, with the receiver listening only part of the time (`listened_hours`). The numbers
 show that history beats climatology and that VOACAP alone is no better than climatology on our antenna
 (it models an ideal station), but VOACAP as shape adds value where history is thin.

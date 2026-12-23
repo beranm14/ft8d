@@ -318,7 +318,13 @@ class TodayLevel:
             if s.day == self.today:
                 self.seen.setdefault(s.band, []).append(s)
         self._level = {}
+        self._seen_pred = {}
         return self
+
+    def _expected(self, s):
+        if (s.band, s.t) not in self._seen_pred:
+            self._seen_pred[(s.band, s.t)] = self.base.predict(s.band, s.t, s.sfi, s.kp)
+        return self._seen_pred[(s.band, s.t)]
 
     def level(self, band, t):
         """(rate factor, SNR shift in dB) for the band in the hour starting at or containing t."""
@@ -330,7 +336,7 @@ class TodayLevel:
         dsnr = []
         for s in self.seen.get(band, []):
             if s.t < hour:
-                p = self.base.predict(band, s.t, s.sfi, s.kp)
+                p = self._expected(s)
                 heard += s.decodes
                 expected += (p.rate or 0.0) * s.exposure
                 hours += s.exposure
