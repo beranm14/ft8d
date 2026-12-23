@@ -189,7 +189,7 @@ class Store:
         at 00:00) may match any QSO that day."""
         lo, hi = start - QSL_WINDOW_S, start + QSL_WINDOW_S
         if start % 86400 == 0:
-            hi = start + 86400
+            lo, hi = start, start + 86399
         rows = self.db.execute(
             "SELECT id, call, band, start FROM qsos WHERE start BETWEEN ? AND ?", (lo, hi))
         best = None

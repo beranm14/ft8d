@@ -855,6 +855,17 @@ class QslTests(unittest.TestCase):
         self.store.delete_qso(g["id"])
         self.assertEqual(self.store.qsl_summary()["unmatched_count"], 2)
 
+    def test_date_only_confirmation_matches_that_utc_day_not_the_day_before(self):
+        ts = lambda s: adif._ts(s[:8], s[8:])
+        for start in ("20261208235900", "20261209120000"):
+            self.store.add_qso({"start": ts(start), "end": ts(start) + 60, "call": "DL1ABC", "grid": None,
+                                "band": "20m", "freq": None, "mode": "FT8", "rst_sent": "-10",
+                                "rst_rcvd": "-12", "my_call": "OK3MB", "my_grid": "JO70CB",
+                                "country": None, "prefix": None, "cont": None, "dist_km": None,
+                                "role": None, "auto": 1, "comment": None})
+        want = [q for q in self.store.qsos() if q["call"] == "DL1ABC" and q["start"] == ts("20261209120000")][0]["id"]
+        self.assertEqual(self.store._find_qso("DL1ABC", "20m", ts("20261209000000")), want)
+
     def test_export_carries_qsl_fields(self):
         self.store.add_qsls(self.rows(), "q.adi")
         text = adif.export(self.store.all_qsos())
