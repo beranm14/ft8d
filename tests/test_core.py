@@ -913,6 +913,15 @@ class QslApiTests(unittest.TestCase):
                 self.assertEqual((await c.get("/api/stats?hours=x", headers=headers)).status, 400)
         asyncio.run(go())
 
+    def test_stats_tab_shows_a_qsl_section(self):
+        web_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+        with open(os.path.join(web_dir, "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn('data-tab="stats">Stats &amp; QSL</button>', page)
+        tab = page.split('id="tab-stats"')[1].split("</section>")[0]
+        for part in ("<h2>QSL confirmations</h2>", 'for="qsl-file"', 'id="qsl-log"', 'id="stats-qsl"'):
+            self.assertIn(part, tab)
+
     def test_import_list_export_delete(self):
         from aiohttp.test_utils import TestClient, TestServer
         from ft8d.web import make_app

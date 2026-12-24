@@ -98,7 +98,7 @@
   <button data-tab="band" class="active">Band</button>
   <button data-tab="log">Log <span id="log-count" class="count"></span></button>
   <button data-tab="map">Map</button>
-  <button data-tab="stats">Stats</button>
+  <button data-tab="stats">Stats &amp; QSL</button>
   <button data-tab="signals">Signals</button>
   <button data-tab="forecast">Forecast</button>
   <button data-tab="activity">Activity</button>
@@ -162,6 +162,13 @@
   </section>
 
   <section id="tab-stats" class="tab">
+    <div class="qsl-head">
+      <h2>QSL confirmations</h2>
+      <label class="btn" for="qsl-file" title="Choose an ADIF of confirmations from LoTW, eQSL or ham-qsl">Import QSLs</label>
+      <button type="button" class="btn" id="qsl-log">Show in Log</button>
+    </div>
+    <div id="stats-qsl"></div>
+    <h2>Station statistics</h2>
     <div id="stats"></div>
   </section>
 

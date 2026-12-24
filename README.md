@@ -97,7 +97,10 @@ that the plain URL works. On Android, "Add to Home screen" gives you an app icon
   QSOs this station made) and **Import ADIF**. A copy of each QSO is also appended
   live to `~/.local/share/ft8d/ft8d_log.adi`.
 * **Map**: stations heard, QSOs, who heard you (PSK Reporter) and the greyline.
-* **Stats**, **Activity** (what the station decided and why, e.g. "Answering
+* **Stats & QSL**: the QSL confirmations come first (QSOs and DXCC confirmed, the latest
+  confirmed QSOs, **Import QSLs**), then log totals, decodes per hour and countries heard.
+  See [QSL confirmations](#qsl-confirmations).
+* **Activity** (what the station decided and why, e.g. "Answering
   JA1XYZ (Japan, 8 900 km)") and **Settings**.
 
 ### Band hopping: take turns, or stay on the best band
@@ -131,7 +134,8 @@ hopping for an hour.
 
 ## QSL confirmations
 
-**Log → Import QSLs** takes an ADIF of confirmations and marks the QSOs they confirm with a green
+Everything about QSLs is at the top of the **Stats & QSL** tab. **Import QSLs** (there and in the
+**Log** toolbar) takes an ADIF of confirmations and marks the QSOs they confirm with a green
 **QSL** badge (hover it for the service and date). It reads `QSL_RCVD`, `EQSL_QSL_RCVD` and
 `LOTW_QSL_RCVD` = `Y`, so a LoTW "QSLs" download, an eQSL inbox download (every record counts),
 another logger's export, or ham-qsl's `out/qsl_cards.adi` (cards received by e-mail) all work:

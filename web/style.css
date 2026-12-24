@@ -226,6 +226,10 @@ a.badge.qsl { text-decoration: none; cursor: pointer; }
 .dot.heardby { background: #f778ba; }
 
 /* stats */
+#tab-stats h2 { font-size: 17px; margin: 18px 0 10px; }
+.qsl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+#tab-stats .qsl-head h2 { margin: 0 auto 0 0; }
+#stats-qsl .tiles { margin-bottom: 8px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-bottom: 16px; }
 .tile { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
 .tile .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }

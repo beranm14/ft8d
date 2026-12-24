@@ -598,6 +598,7 @@ $("#qsl-file").addEventListener("change", async (e) => {
     if (!r.ok) throw new Error(j.error || r.statusText);
     toast(j.files.map((f) => `${f.file}: ${f.added} QSLs added, ${f.matched} matched to a QSO${f.duplicates ? `, ${f.duplicates} already known` : ""}`).join(" · "));
     loadLog();
+    if (S.tab === "stats") loadStats();
   } catch (err) { toast(err.message, true); }
 });
 async function loadImports() {
@@ -760,8 +761,7 @@ async function loadStats() {
     [heardStations, "stations heard, 24 h"], [j.countries.length, "countries heard, 24 h"],
     [best ? km(best.dist_km) : "—", best ? `best heard: ${best.from_call}` : "best heard"],
   ];
-  if (t.confirmed) tiles.splice(4, 0, [t.confirmed, "QSOs confirmed (QSL)"], [t.entities_confirmed || 0, "DXCC confirmed"]);
-  const qslCol = j.qso_bands.some((b) => b.confirmed);
+  loadQslStats(t);
   const h0 = Math.floor(now() / 3600) * 3600 - 23 * 3600;
   const hours = Array.from({ length: 24 }, (_, i) => h0 + i * 3600);
   const max = Math.max(1, ...hours.map((h) => perHour[h] || 0));
@@ -774,9 +774,25 @@ async function loadStats() {
     <table class="plain"><tr><th>Country</th><th>Cont</th><th class="n">Stations</th><th class="n">Farthest</th></tr>
     ${j.countries.slice(0, 20).map((c) => `<tr><td>${esc(c.country)}</td><td>${esc(c.cont)}</td><td class="n">${c.stations}</td><td class="n">${km(c.dist_km)}</td></tr>`).join("")}</table>
     <h3>QSOs by band</h3>
-    <table class="plain"><tr><th>Band</th><th class="n">QSOs</th><th class="n">DXCC</th>${qslCol ? '<th class="n">QSL</th>' : ""}</tr>
-    ${j.qso_bands.map((b) => `<tr><td>${esc(b.band)}</td><td class="n">${b.qsos}</td><td class="n">${b.entities}</td>${qslCol ? `<td class="n">${b.confirmed || 0}</td>` : ""}</tr>`).join("") || '<tr><td colspan="3" class="dim">none yet</td></tr>'}</table>`;
+    <table class="plain"><tr><th>Band</th><th class="n">QSOs</th><th class="n">DXCC</th><th class="n">QSL</th></tr>
+    ${j.qso_bands.map((b) => `<tr><td>${esc(b.band)}</td><td class="n">${b.qsos}</td><td class="n">${b.entities}</td><td class="n">${b.confirmed || 0}</td></tr>`).join("") || '<tr><td colspan="4" class="dim">none yet</td></tr>'}</table>`;
 }
+async function loadQslStats(t) {
+  let s, log;
+  try { [s, log] = await Promise.all([api("/api/qsl"), api("/api/qsos?limit=10&sort=qsl")]); } catch (e) { return; }
+  const rows = log.items.filter((q) => q.qsl && q.qsl.length);
+  const tiles = [[t.confirmed || 0, "QSOs confirmed"], [t.entities_confirmed || 0, "DXCC confirmed"],
+    [s.cards, "QSLs imported"], [s.unmatched_count, "QSLs without a QSO here"]];
+  $("#stats-qsl").innerHTML = `
+    <div class="tiles">${tiles.map(([v, k]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${esc(k)}</div></div>`).join("")}</div>
+    ${rows.length ? `<table class="plain"><tr><th>Latest confirmed</th><th>Country</th><th>Band</th><th>Date</th></tr>
+    ${rows.map((q) => `<tr><td>${esc(q.call)}${qslBadge(q.qsl)}</td><td>${esc(q.country || "")}</td><td>${esc(q.band || "")}</td><td>${ymd(q.start)}</td></tr>`).join("")}</table>`
+    : `<p class="small dim">${s.cards ? "None of the imported QSLs matches a QSO in this log." : "No QSLs imported yet. Download your confirmations as an ADIF file from LoTW or eQSL, then choose it with Import QSLs."}</p>`}`;
+}
+$("#qsl-log").addEventListener("click", () => {
+  S.logSort = "qsl"; store("ft8d.logsort", S.logSort); $("#log-sort").value = S.logSort;
+  showTab("log");
+});
 
 /* ---------- activity ---------- */
 function renderEvents() {
