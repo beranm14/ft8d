@@ -10,7 +10,7 @@ from ..bands import FT8_DIAL
 from ..geo import bearing_deg, distance_km, grid_to_latlon, is_grid
 from . import antennas, data, sun
 from .cells import N_CELLS, RINGS_KM, cell_name
-from .models import Blend, Empirical, FT8_LIMIT_DB, Mix, _cells_dist_max
+from .models import Blend, Empirical, FT8_LIMIT_DB, Mix, TodayLevel, _cells_dist_max
 from .solar import ssn_from_sfi
 
 HOUR = 3600
@@ -18,6 +18,7 @@ REFIT_S = 3600
 CONT_NAMES = {"EU": "Europe", "NA": "North America", "SA": "South America", "AS": "Asia", "AF": "Africa",
               "OC": "Oceania", "AN": "Antarctica"}
 DEFAULT_SPREAD = (0.5, 1.8)
+MODELS = {"mix": "bridge", "calibrated": "rx"}
 KAPPA_RANGE = (0.015, 0.06)
 
 
@@ -30,7 +31,11 @@ def _quantile(v, q):
 
 
 class ForecastService:
-    def __init__(self, store, grid, cty=None, power_w=5.0, voacap=None, clock=time.time):
+    def __init__(self, store, grid, cty=None, power_w=5.0, voacap=None, clock=time.time, model="mix"):
+        if model not in MODELS:
+            raise ValueError(f"forecast model must be one of {', '.join(MODELS)}")
+        self.kind = model
+        self.exposure = MODELS[model]
         self.store = store
         self.grid = grid
         self.my_ll = grid_to_latlon(grid)
@@ -44,26 +49,32 @@ class ForecastService:
         self.info = {}
 
     @classmethod
-    def create(cls, store, grid, cty=None, power_w=5.0, table=None, clock=time.time):
+    def create(cls, store, grid, cty=None, power_w=5.0, table=None, clock=time.time, model="mix"):
         phys = None
         try:
             from .physics import VoacapGrid
             phys = VoacapGrid.load(table)
         except (ImportError, OSError, ValueError, KeyError):
             phys = None
-        return cls(store, grid, cty, power_w, phys, clock)
+        return cls(store, grid, cty, power_w, phys, clock, model)
 
     def _make_model(self):
         if self.physics is None:
-            return Empirical()
-        return Mix([Empirical(shrink=0.0), Blend(self.physics)], k=4.0)
+            base = Empirical()
+        else:
+            base = Mix([Empirical(shrink=0.0), Blend(self.physics)], k=4.0)
+        if self.kind == "calibrated":
+            return TodayLevel(base, clock=self.clock)
+        return base
 
     def refresh(self, force=False):
         now = self.clock()
-        if self.model is not None and not force and now - self.fitted_at < REFIT_S:
+        if (self.model is not None and not force and now - self.fitted_at < REFIT_S
+                and now // 86400 == self.fitted_at // 86400):
             return
         cents = data.centroids_from_cty(self.cty) if self.cty else {}
-        samples = data.attach_weather(data.load_samples(self.store.db, self.my_ll, cents, t1=now + 1), self.store)
+        samples = data.attach_weather(data.load_samples(self.store.db, self.my_ll, cents, t1=now + 1,
+                                                        exposure=self.exposure), self.store)
         model = self._make_model().fit(samples)
         info = {"samples": len(samples), "days": len({s.day for s in samples}),
                 "listened_hours": round(sum(s.exposure for s in samples), 1),
@@ -135,6 +146,8 @@ class ForecastService:
     def _calibration(self, model):
         out = {}
         blend = None
+        if isinstance(model, TodayLevel):
+            model = model.base
         if isinstance(model, Mix):
             blend = next((m for m in model.models if isinstance(m, Blend)), None)
         if blend is None:
@@ -271,7 +284,8 @@ class ForecastService:
     def today(self, band, fc):
         """Observed per hour of the forecast's day, and how it compares with the forecast."""
         d0 = fc["day"]
-        samples = data.load_samples(self.store.db, self.my_ll, {}, t0=d0, t1=d0 + 86400, min_exposure=0.0)
+        samples = data.load_samples(self.store.db, self.my_ll, {}, t0=d0, t1=d0 + 86400, min_exposure=0.0,
+                                    exposure=self.exposure)
         by_t = {s.t: s for s in samples if s.band == band}
         rows, obs, exp_ = [], 0, 0.0
         far, best = None, None

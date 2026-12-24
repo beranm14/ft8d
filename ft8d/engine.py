@@ -92,7 +92,8 @@ class Engine:
         os.makedirs(cfg["server"]["data_dir"], exist_ok=True)
         self.store = Store(os.path.join(cfg["server"]["data_dir"], "ft8d.db"))
         self.cty = Cty()
-        self.forecast = ForecastService.create(self.store, self.grid, self.cty, cfg["radio"].get("power_w"))
+        self.forecast = ForecastService.create(self.store, self.grid, self.cty, cfg["radio"].get("power_w"),
+                                               model=cfg.get("forecast", {}).get("model", "mix"))
         self.picker = FreqPicker()
         self.seq = Sequencer(cfg, self.store, self.cty, self.picker,
                              on_event=self.event, on_log=self._log_qso)
