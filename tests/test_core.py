@@ -20,6 +20,8 @@ from ft8d.message import parse, qso_message
 from ft8d.sequencer import Sequencer
 from ft8d.store import Store
 
+CTY_PATH = os.path.join(os.path.dirname(__file__), "data", "cty.dat")
+
 
 class MessageTests(unittest.TestCase):
     def test_cq(self):
@@ -68,7 +70,7 @@ class GeoCtyTests(unittest.TestCase):
         self.assertIsNone(grid_to_latlon("RR73x"))
 
     def test_cty(self):
-        c = Cty()
+        c = Cty(CTY_PATH)
         self.assertEqual(c.lookup("PA9XYZ").name, "Netherlands")
         self.assertEqual(c.lookup("I/PA9XYZ").name, "Italy")
         self.assertEqual(c.lookup("PA9XYZ/P").name, "Netherlands")
@@ -162,7 +164,7 @@ class SequencerTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.store = Store(os.path.join(self.tmp, "t.db"))
         self.logged = []
-        self.seq = Sequencer(_cfg(), self.store, Cty(), FreqPicker(),
+        self.seq = Sequencer(_cfg(), self.store, Cty(CTY_PATH), FreqPicker(),
                              on_log=lambda q: (self.store.add_qso(q), self.logged.append(q)))
 
     def test_disarmed_never_transmits(self):
@@ -698,7 +700,7 @@ QFT8_STYLE = """qFT8 ADIF Export (qFT8.com)
 class AdifImportTests(unittest.TestCase):
     def setUp(self):
         self.store = Store(os.path.join(tempfile.mkdtemp(), "t.db"))
-        self.cty = Cty()
+        self.cty = Cty(CTY_PATH)
 
     def rows(self, text=QFT8_STYLE):
         return [q for q in (adif.to_qso(r, self.cty, grid_to_latlon("JO22DB")) for r in adif.parse(text)) if q]
@@ -779,3 +781,192 @@ class BenchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+QSL_ADIF = """ham-qsl confirmations <EOH>
+<CALL:5>G0RVY <QSO_DATE:8>20261029 <TIME_ON:4>1828 <BAND:3>40m <MODE:3>FT8
+<QSL_RCVD:1>Y <QSLRDATE:8>20261102 <QSL_RCVD_VIA:1>E <QSLMSG:11>direct mail <EOR>
+<CALL:5>M7CYY <QSO_DATE:8>20261029 <TIME_ON:6>140800 <BAND:3>40m <MODE:3>FT8
+<EQSL_QSL_RCVD:1>Y <EQSL_QSLRDATE:8>20261029 <EOR>
+<CALL:5>G4BTY <QSO_DATE:8>20261209 <TIME_ON:4>1156 <BAND:3>20m <MODE:3>FT8 <QSL_RCVD:1>Y <EOR>
+<CALL:5>K1ABC <QSO_DATE:8>20261029 <TIME_ON:4>1200 <BAND:3>20m <QSL_RCVD:1>N <EOR>
+"""
+
+
+def _qsl_store():
+    """A store with four QSOs: G0RVY 40m, M7CYY/P 40m, M7CYY 20m and K1ABC 20m."""
+    store = Store(os.path.join(tempfile.mkdtemp(), "t.db"))
+    ts = lambda s: adif._ts(s[:8], s[8:])
+    for call, start, band in (("G0RVY", "20261029182730", "40m"), ("M7CYY/P", "20261029140630", "40m"),
+                              ("M7CYY", "20261029140630", "20m"), ("K1ABC", "20261029120000", "20m")):
+        store.add_qso({"start": ts(start), "end": ts(start) + 60, "call": call, "grid": None,
+                       "band": band, "freq": None, "mode": "FT8", "rst_sent": "-10",
+                       "rst_rcvd": "-12", "my_call": "OK3MB", "my_grid": "JO70CB",
+                       "country": None, "prefix": None, "cont": None, "dist_km": None,
+                       "role": None, "auto": 1, "comment": None})
+    return store
+
+
+class QslTests(unittest.TestCase):
+    def setUp(self):
+        self.store = _qsl_store()
+
+    def rows(self, text=QSL_ADIF, every=False):
+        return [c for c in (adif.to_qsl(r, every) for r in adif.parse(text)) if c]
+
+    def test_parse_only_confirmations(self):
+        rows = self.rows()
+        self.assertEqual([(r["call"], r["via"], r["rcvd"]) for r in rows],
+                         [("G0RVY", "direct mail", "20261102"), ("M7CYY", "eQSL", "20261029"),
+                          ("G4BTY", "QSL", None)])
+        self.assertEqual(len(self.rows(every=True)), 4)
+
+    def test_match_by_home_call_band_and_time(self):
+        self.assertEqual(self.store.add_qsls(self.rows(), "q.adi"), (3, 0, 2))
+        self.assertEqual(self.store.add_qsls(self.rows(), "q.adi"), (0, 3, 0))
+        log = {(q["call"], q["band"]): q["qsl"] for q in self.store.qsos(sort="qsl")}
+        self.assertEqual(log[("G0RVY", "40m")], [{"via": "direct mail", "rcvd": "20261102"}])
+        self.assertEqual(log[("M7CYY/P", "40m")], [{"via": "eQSL", "rcvd": "20261029"}])
+        self.assertEqual(log[("M7CYY", "20m")], [])  # wrong band
+        self.assertEqual(log[("K1ABC", "20m")], [])
+        self.assertEqual([q["call"] for q in self.store.qsos(sort="qsl")][:2], ["G0RVY", "M7CYY/P"])
+        s = self.store.qsl_summary()
+        self.assertEqual((s["cards"], s["confirmed"], s["unmatched_count"]), (3, 2, 1))
+        self.assertEqual(s["unmatched"][0]["call"], "G4BTY")
+        self.assertEqual(self.store.stats(0)["qso_totals"]["confirmed"], 2)
+        bands = {b["band"]: b["confirmed"] for b in self.store.stats(0)["qso_bands"]}
+        self.assertEqual(bands, {"40m": 2, "20m": 0})
+
+    def test_card_names_are_safe(self):
+        self.assertEqual(adif.card_name("cards/1a2_G0RVY.png"), "1a2_G0RVY.png")
+        self.assertEqual(adif.card_name("a b.JPG"), "a_b.JPG")
+        for bad in ("../../etc/passwd", ".x.jpg", "evil.html", "", None):
+            self.assertIsNone(adif.card_name(bad))
+
+    def test_qsl_survives_reimport_and_links_late_qso(self):
+        self.store.add_qsls(self.rows(), "q.adi")
+        late = "<CALL:5>G4BTY <QSO_DATE:8>20261209 <TIME_ON:4>1155 <BAND:3>20m <MODE:3>FT8 <EOR>"
+        rows = [q for q in (adif.to_qso(r, Cty()) for r in adif.parse(late)) if q]
+        self.store.import_qsos(rows, "import:late.adi")
+        self.assertEqual(self.store.qsl_summary()["unmatched_count"], 0)
+        self.store.delete_imported()
+        self.assertEqual(self.store.qsl_summary()["unmatched_count"], 1)
+        g = [q for q in self.store.qsos() if q["call"] == "G0RVY"][0]
+        self.store.delete_qso(g["id"])
+        self.assertEqual(self.store.qsl_summary()["unmatched_count"], 2)
+
+    def test_date_only_confirmation_matches_that_utc_day_not_the_day_before(self):
+        ts = lambda s: adif._ts(s[:8], s[8:])
+        for start in ("20261208235900", "20261209120000"):
+            self.store.add_qso({"start": ts(start), "end": ts(start) + 60, "call": "DL1ABC", "grid": None,
+                                "band": "20m", "freq": None, "mode": "FT8", "rst_sent": "-10",
+                                "rst_rcvd": "-12", "my_call": "OK3MB", "my_grid": "JO70CB",
+                                "country": None, "prefix": None, "cont": None, "dist_km": None,
+                                "role": None, "auto": 1, "comment": None})
+        want = [q for q in self.store.qsos() if q["call"] == "DL1ABC" and q["start"] == ts("20261209120000")][0]["id"]
+        self.assertEqual(self.store._find_qso("DL1ABC", "20m", ts("20261209000000")), want)
+
+    def test_export_carries_qsl_fields(self):
+        self.store.add_qsls(self.rows(), "q.adi")
+        text = adif.export(self.store.all_qsos())
+        recs = {r["CALL"]: r for r in adif.parse(text)}
+        self.assertEqual((recs["G0RVY"]["QSL_RCVD"], recs["G0RVY"]["QSLRDATE"], recs["G0RVY"]["QSL_RCVD_VIA"]),
+                         ("Y", "20261102", "E"))
+        self.assertEqual(recs["M7CYY/P"]["EQSL_QSL_RCVD"], "Y")
+        self.assertNotIn("QSL_RCVD", recs["M7CYY/P"])
+        self.assertNotIn("QSL_RCVD", recs["K1ABC"])
+        # a round trip through our own export is read back as the same confirmations
+        again = [c for c in (adif.to_qsl(r) for r in adif.parse(text)) if c]
+        self.assertEqual(sorted(c["call"] for c in again), ["G0RVY", "M7CYY/P"])
+
+
+class QslApiTests(unittest.TestCase):
+    """The QSL endpoints through aiohttp, with a stand-in engine."""
+
+    def test_stats_window_and_confirmations(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from types import SimpleNamespace
+        from ft8d.web import make_app
+        import time
+
+        store = _qsl_store()
+        self.addCleanup(store.db.close)
+        now = int(time.time())
+        store.db.executemany("INSERT INTO decodes(slot, band, from_call) VALUES (?, '40m', 'K1ABC')",
+                             [(now - 60,), (now - 7200,)])
+        engine = SimpleNamespace(store=store, clients=set(), cfg={"server": {"token": "test"}})
+
+        async def go():
+            async with TestClient(TestServer(make_app(engine))) as c:
+                self.assertEqual((await c.get("/api/stats")).status, 401)
+                headers = {"Authorization": "Bearer test"}
+                day = await (await c.get("/api/stats", headers=headers)).json()
+                self.assertEqual(sum(row["decodes"] for row in day["hourly"]), 2)
+                self.assertEqual(day["qso_totals"]["confirmed"], 0)
+                store.add_qsls([q for r in adif.parse(QSL_ADIF) if (q := adif.to_qsl(r))], "q.adi")
+                hour = await (await c.get("/api/stats?hours=1", headers=headers)).json()
+                self.assertEqual(sum(row["decodes"] for row in hour["hourly"]), 1)
+                self.assertEqual(hour["qso_totals"]["qsos"], 4)
+                self.assertEqual(hour["qso_totals"]["confirmed"], 2)
+                self.assertEqual({b["band"]: b["confirmed"] for b in hour["qso_bands"]},
+                                 {"40m": 2, "20m": 0})
+                self.assertEqual((await c.get("/api/stats?hours=x", headers=headers)).status, 400)
+        asyncio.run(go())
+
+    def test_import_list_export_delete(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from ft8d.web import make_app
+
+        self.store = _qsl_store()
+
+        class E:
+            cfg = {"server": {"token": "t0k", "data_dir": tempfile.mkdtemp()}}
+            clients, events = [], []
+            me = "OK3MB"
+            def __init__(s, st): s.store = st
+            def event(s, level, text): s.events.append(text)
+            def push_status(s): pass
+        eng = E(self.store)
+
+        async def go():
+            async with TestClient(TestServer(make_app(eng))) as c:
+                r = await c.post("/api/import/qsl", data=QSL_ADIF)
+                self.assertEqual(r.status, 401)
+                h = {"Authorization": "Bearer t0k"}
+                r = await c.post("/api/import/qsl?name=q.adi", data=QSL_ADIF, headers=h)
+                j = await r.json()
+                self.assertEqual(j["files"][0]["added"], 3)
+                self.assertEqual(j["files"][0]["matched"], 2)
+                self.assertEqual(j["summary"]["confirmed"], 2)
+                j = await (await c.get("/api/qsos?sort=qsl", headers=h)).json()
+                self.assertEqual(j["items"][0]["qsl"][0]["via"], "direct mail")
+                text = await (await c.get("/api/log.adi?all=1", headers=h)).text()
+                self.assertIn("<QSL_RCVD:1>Y", text)
+                r = await c.post("/api/import/qsl?name=x.adi", data="<EOH>", headers=h)
+                self.assertEqual((await r.json())["files"][0]["confirmations"], 0)
+                j = await (await c.delete("/api/qsl", headers=h)).json()
+                self.assertEqual(j["removed"], 3)
+                j = await (await c.get("/api/qsl", headers=h)).json()
+                self.assertEqual(j["cards"], 0)
+                self.assertTrue(any("QSL import q.adi" in e for e in eng.events))
+
+                # card images ride along with the ADIF and open from the QSL badge
+                from aiohttp import FormData
+                fd = FormData()
+                fd.add_field("file", QSL_ADIF.replace(
+                    "<QSLMSG:11>direct mail", "<QSLMSG:11>direct mail <APP_HAMQSL_CARD:9>g0rvy.png"),
+                    filename="cards.adi")
+                fd.add_field("file", b"\x89PNG fake", filename="g0rvy.png")
+                fd.add_field("file", b"x", filename="../../evil.html")
+                j = await (await c.post("/api/import/qsl", data=fd, headers=h)).json()
+                self.assertEqual(j["card_images"], 1)
+                self.assertEqual(j["files"][0]["file"], "cards.adi")
+                self.assertEqual(len(j["files"]), 2)  # evil.html was read as an (empty) ADIF
+                j = await (await c.get("/api/qsos?sort=qsl", headers=h)).json()
+                self.assertEqual(j["items"][0]["qsl"][0]["card"], "g0rvy.png")
+                r = await c.get("/api/qsl/card/g0rvy.png?token=t0k")
+                self.assertEqual((r.status, await r.read()), (200, b"\x89PNG fake"))
+                self.assertEqual((await c.get("/api/qsl/card/g0rvy.png")).status, 401)
+                self.assertEqual((await c.get("/api/qsl/card/..%2Ft.db?token=t0k")).status, 404)
+                self.assertFalse(os.path.exists(os.path.join(eng.cfg["server"]["data_dir"], "evil.html")))
+        asyncio.run(go())

@@ -40,3 +40,10 @@ def destination(a, bearing, km):
     lat = math.asin(math.sin(la) * math.cos(d) + math.cos(la) * math.sin(d) * math.cos(br))
     lon = lo + math.atan2(math.sin(br) * math.sin(d) * math.cos(la), math.cos(d) - math.sin(la) * math.sin(lat))
     return math.degrees(lat), (math.degrees(lon) + 540) % 360 - 180
+
+
+def local_vector(home, t):
+    """Sun direction along local up, north and east axes."""
+    quarter = math.pi * 6371 / 2
+    axes = [home, destination(home, 0, quarter), destination(home, 90, quarter)]
+    return [math.sin(math.radians(elevation(*point, t))) for point in axes]

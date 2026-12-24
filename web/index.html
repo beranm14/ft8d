@@ -9,6 +9,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="help.css">
 </head>
 <body>
 <header class="top">
@@ -102,6 +103,7 @@
   <button data-tab="forecast">Forecast</button>
   <button data-tab="activity">Activity</button>
   <button data-tab="settings">Settings</button>
+  <a class="help-link" href="help.html" target="_blank" rel="noopener">Glossary</a>
 </nav>
 
 <main>
@@ -128,12 +130,16 @@
         <option value="country">Country A–Z</option>
         <option value="band">Band</option>
         <option value="report">Best report received</option>
+        <option value="qsl">QSL received first</option>
       </select>
       <a id="adif" class="btn" href="#" download title="Download the QSOs made by this station">Export ADIF</a>
       <label class="btn" for="adif-file" title="Add QSOs from another logger so they count as worked before">Import ADIF</label>
       <input id="adif-file" type="file" accept=".adi,.adif,text/plain" multiple hidden>
+      <label class="btn" for="qsl-file" title="Mark QSOs as confirmed from an ADIF with QSL_RCVD, EQSL_QSL_RCVD or LOTW_QSL_RCVD (eQSL inbox, LoTW, ham-qsl); select card images along with it">Import QSLs</label>
+      <input id="qsl-file" type="file" accept=".adi,.adif,text/plain,image/*" multiple hidden>
     </div>
     <p id="import-info" class="small dim" hidden></p>
+    <p id="qsl-info" class="small dim" hidden></p>
     <div id="log-list"></div>
   </section>
 
@@ -175,6 +181,11 @@
   </section>
 
   <section id="tab-forecast" class="tab">
+    <details class="read-guide">
+      <summary>How to read this tab</summary>
+      <p>Pick a band and look for tall bars. Each bar estimates how many FT8 messages you could read in an hour of listening. Five messages from one station count as five decodes. A QSO is a two-way contact.</p>
+      <p>The whiskers show the likely range. Green dots show your actual listening rate scaled to an hour. Select an hour in UTC to explore where signals may come from. The grey line marks twilight. <a class="help-link" href="help.html#grey" target="_blank" rel="noopener" title="Grey line · Twilight at sunrise or sunset">Glossary ↗</a></p>
+    </details>
     <div id="fc"></div>
   </section>
 
@@ -188,7 +199,7 @@
         <legend>Hunt</legend>
         <label>Answer CQs from
           <select name="hunt_filter">
-            <option value="new_band">stations not worked on this band</option>
+            <option value="new_band">all stations passing the limits below</option>
             <option value="new_call">stations never worked</option>
             <option value="new_grid">new grid squares on this band</option>
             <option value="new_dxcc_band">new DXCC on this band</option>
@@ -196,6 +207,51 @@
           </select>
         </label>
         <label>Minimum SNR <input name="hunt_min_snr" type="number" min="-30" max="30" step="1"></label>
+        <label>Order
+          <select name="hunt_order">
+            <option value="normal">Default score</option>
+            <option value="farthest">Most distant first</option>
+          </select>
+        </label>
+        <label class="row"><input type="checkbox" name="hunt_ignore_snr"> Ignore minimum SNR when hunting the farthest</label>
+        <label>Minimum distance <input name="hunt_min_km" type="number" min="0" max="20040"> km</label>
+        <label>Give priority to
+          <select name="hunt_first">
+            <option value="normal">No extra priority</option>
+            <option value="dxcc">New DXCC entities</option>
+            <option value="grid">New grid squares</option>
+            <option value="band">Stations new on this band</option>
+          </select>
+        </label>
+        <label class="row"><input type="checkbox" name="hunt_open"> Prefer paths the forecast says are open now</label>
+      </fieldset>
+      <fieldset>
+        <legend>Hunt limits</legend>
+        <label>Contacts per country per UTC day <input type="number" name="hunt_daily_limit" min="0" max="999"> (0 for unlimited)</label>
+        <label class="row"><input type="checkbox" name="skip_band"> Skip stations worked on this band</label>
+        <label class="row"><input type="checkbox" name="hunt_skip_today"> Skip stations worked today (UTC)</label>
+        <label class="row"><input type="checkbox" name="hunt_directed"> Answer directed CQs only when they include us</label>
+        <label class="row"><input type="checkbox" name="hunt_busy"> Skip stations answering someone else</label>
+      </fieldset>
+      <fieldset>
+        <legend>Hunt regions</legend>
+        <label>Continents
+          <select name="hunt_continent_mode">
+            <option value="avoid">Avoid selected</option>
+            <option value="only">Call only selected</option>
+            <option value="prefer">Prefer selected</option>
+          </select>
+        </label>
+        <div class="hop" id="hunt-continents"></div>
+        <label>Countries
+          <select name="hunt_country_mode">
+            <option value="block">Block selected</option>
+            <option value="only">Call only selected</option>
+          </select>
+        </label>
+        <label>Find a country <input type="search" id="country-query" autocomplete="off"></label>
+        <div class="hop" id="country-selected"></div>
+        <div class="hop" id="country-results"></div>
       </fieldset>
       <fieldset>
         <legend>CQ</legend>
@@ -274,7 +330,9 @@
 <div id="toast" class="toast" role="status" hidden></div>
 <script src="app.js"></script>
 <script src="charts.js"></script>
+<script src="help.js"></script>
 <script src="signals.js"></script>
+<script src="reach.js"></script>
 <script src="forecast.js"></script>
 </body>
 </html>
