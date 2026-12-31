@@ -33,6 +33,7 @@ RESTART_S = 5
 RADIO_RETRY_S = (10, 20, 30, 60)  # a radio switched back on is found within a minute
 RADIO_QUIET_LOG_S = 300  # 'radio still down' goes to the journal at most this often (or when it changes)
 RADIO_STABLE_S = 120
+WATERFALL_KEEP = 14400  # waterfall rows kept in memory for scrolling back: about 2 h, 7 MB
 
 
 MUF_REOPEN_MHZ = 0.5
@@ -127,6 +128,7 @@ class Engine:
         self.tx_now = None
         self.tx_stop = threading.Event()
         self.slot_rows = {}
+        self.waterfall = deque(maxlen=WATERFALL_KEEP)   # (time, frame as sent to the clients)
         self.last_client = time.time()
         self.ntp = ntp_synced()
         self.started = time.time()
@@ -218,10 +220,22 @@ class Engine:
             if len(acc[0]) == len(r):
                 acc[0] += r
                 acc[1] += 1
-        if self.clients:
-            for r in rows:
-                self.broadcast_bin(struct.pack("<BdHf", 1, t, len(r), WATERFALL_HZ / len(r))
-                                   + waterfall_bytes(r).tobytes())
+        for i, r in enumerate(rows):
+            ts = t - (len(rows) - 1 - i) * 0.5      # rows finished together still get their own time
+            frame = (struct.pack("<BdHf", 1, ts, len(r), WATERFALL_HZ / len(r))
+                     + waterfall_bytes(r).tobytes())
+            self.waterfall.append((ts, frame))
+            self.broadcast_bin(frame)
+
+    def waterfall_history(self, before=None, after=None, limit=600):
+        """The newest `limit` kept rows in the time range, oldest first, as concatenated frames."""
+        out = []
+        for ts, frame in reversed(self.waterfall):
+            if after is not None and ts <= after or len(out) >= limit:
+                break
+            if before is None or ts < before:
+                out.append(frame)
+        return b"".join(reversed(out))
 
     # ---- status --------------------------------------------------------------------------
     def status(self):

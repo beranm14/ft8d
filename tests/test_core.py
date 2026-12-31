@@ -739,6 +739,39 @@ class AdifImportTests(unittest.TestCase):
         self.assertEqual(p.text, "K1ABC PA9XYZ JO22")
 
 
+class WaterfallHistoryTests(unittest.TestCase):
+    def test_paging(self):
+        import struct
+        from collections import deque
+
+        from ft8d.engine import Engine
+        eng = Engine.__new__(Engine)
+        eng.slot_rows, eng.clients, eng.waterfall = {}, set(), deque(maxlen=5)
+        row = np.zeros(512, dtype=np.float32)
+        eng._rows_in_loop([row, row], 100.5)        # two rows finished in one audio chunk
+        for t in (101.0, 101.5, 102.0, 102.5):
+            eng._rows_in_loop([row], t)
+
+        def times(**kw):
+            b = eng.waterfall_history(**kw)
+            self.assertEqual(len(b) % 527, 0)
+            return [struct.unpack_from("<d", b, o + 1)[0] for o in range(0, len(b), 527)]
+
+        self.assertEqual(times(), [100.5, 101.0, 101.5, 102.0, 102.5])   # 100.0 fell out
+        self.assertEqual(times(before=102.0, limit=2), [101.0, 101.5])
+        self.assertEqual(times(after=101.5), [102.0, 102.5])
+        self.assertEqual(times(before=100.5), [])
+
+    def test_decodes_range(self):
+        from ft8d.store import Store
+        with tempfile.TemporaryDirectory() as d:
+            st = Store(os.path.join(d, "t.db"))
+            st.db.executemany("INSERT INTO decodes (slot, snr, text) VALUES (?, 0, 'x')",
+                              [(15,), (30,), (45,)])
+            self.assertEqual([r["slot"] for r in st.decodes_since(30)], [45, 30])
+            self.assertEqual([r["slot"] for r in st.decodes_since(15, until=30)], [30, 15])
+
+
 class ListenTests(unittest.TestCase):
     def run_tone(self, fs, seconds=4.0, chunk=0.1):
         from ft8d.dsp import Listener, mulaw_decode

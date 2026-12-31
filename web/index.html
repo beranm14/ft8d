@@ -65,7 +65,12 @@
 </section>
 
 <section class="wf-wrap" id="wf-wrap">
-  <canvas id="wf" width="512" height="150" aria-label="Waterfall, tap to set the transmit frequency"></canvas>
+  <div class="wf-view">
+    <canvas id="wf" width="512" height="120"></canvas>
+    <canvas id="wf-calls"></canvas>
+    <div id="wf-box" class="wf-box" tabindex="0" role="region" aria-label="Waterfall: scroll down for older signals, tap to set the transmit frequency"><div id="wf-pad"></div></div>
+    <button id="wf-live" class="wf-live mono" title="Back to the live waterfall" hidden></button>
+  </div>
   <div id="wf-marks" class="wf-marks"></div>
   <div class="wf-scale mono"><span>0</span><span>500</span><span>1000</span><span>1500</span><span>2000</span><span>2500</span><span>3000</span></div>
 </section>

@@ -324,9 +324,10 @@ class Store:
             sql += " WHERE source IS NULL OR source NOT LIKE 'import:%'"
         return self._with_qsl([dict(r) for r in self.db.execute(sql + " ORDER BY start")])
 
-    def decodes_since(self, slot, limit=2000):
-        rows = self.db.execute("SELECT * FROM decodes WHERE slot >= ? ORDER BY slot DESC, snr DESC"
-                               " LIMIT ?", (slot, limit))
+    def decodes_since(self, slot, limit=2000, until=None):
+        rows = self.db.execute("SELECT * FROM decodes WHERE slot >= ? AND slot <= ?"
+                               " ORDER BY slot DESC, snr DESC LIMIT ?",
+                               (slot, 1 << 40 if until is None else until, limit))
         return [dict(r) for r in rows]
 
     def events(self, limit=100):

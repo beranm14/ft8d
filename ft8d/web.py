@@ -84,10 +84,18 @@ def make_app(engine):
         return web.json_response(engine.snapshot())
 
     async def decodes(request):
-        minutes = min(24 * 60, int(request.query.get("minutes", 15)))
-        rows = engine.store.decodes_since(int(time.time() - minutes * 60),
-                                          int(request.query.get("limit", 2000)))
-        return web.json_response(rows)
+        limit = int(request.query.get("limit", 2000))
+        t0, t1 = _num(request.query, "from"), _num(request.query, "to")
+        if t0 is None:
+            t0 = time.time() - min(24 * 60, int(request.query.get("minutes", 15))) * 60
+        return web.json_response(engine.store.decodes_since(int(t0), limit, None if t1 is None else int(t1)))
+
+    async def waterfall(request):
+        q = request.query
+        body = engine.waterfall_history(_num(q, "before"), _num(q, "after"),
+                                        max(1, min(1200, int(q.get("limit", 600)))))
+        return web.Response(body=body, content_type="application/octet-stream",
+                            headers={"Cache-Control": "no-store"})
 
     async def qsos(request):
         rows = engine.store.qsos(int(request.query.get("limit", 200)),
@@ -314,6 +322,7 @@ def make_app(engine):
     app.router.add_get("/", index)
     app.router.add_get("/api/state", state)
     app.router.add_get("/api/decodes", decodes)
+    app.router.add_get("/api/waterfall", waterfall)
     app.router.add_get("/api/qsos", qsos)
     app.router.add_delete("/api/qsos/{id}", qso_delete)
     app.router.add_get("/api/log.adi", log_adi)

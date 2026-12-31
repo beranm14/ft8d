@@ -84,6 +84,7 @@ function connect(reset) {
     S.wsDelay = 1000; setConn("on");
     ws.send(JSON.stringify({ type: "waterfall", on: S.waterfall && !document.hidden }));
     if (LS.on) ws.send(JSON.stringify({ type: "listen", on: true }));
+    wfSync();
   };
   ws.onmessage = (ev) => {
     if (typeof ev.data === "string") return onJson(JSON.parse(ev.data));
@@ -100,6 +101,7 @@ function connect(reset) {
 setInterval(() => S.ws && S.ws.readyState === 1 && S.ws.send('{"type":"ping"}'), 60000);
 document.addEventListener("visibilitychange", () => {
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "waterfall", on: S.waterfall && !document.hidden }));
+  if (!document.hidden) wfSync();
 });
 function setConn(st) { $("#conn").className = "conn" + (st === "on" ? " on" : st === "off" ? " off" : ""); }
 
@@ -110,17 +112,19 @@ function onJson(m) {
       S.events = m.events.slice().reverse();
       S.heardBy = m.heard_by || [];
       onStatus(m.status); renderSlots(); renderEvents();
+      for (const x of m.slots) wfCalls(x.decodes);
       if (S.tab === "log") loadLog();
       break;
     case "status": onStatus(m); break;
     case "decodes":
       S.slots.unshift({ slot: m.slot, band: m.band, decodes: m.decodes });
       S.slots = S.slots.slice(0, 12);
-      renderSlots();
+      renderSlots(); wfCalls(m.decodes);
       break;
     case "decodes_more": {
       const s = S.slots.find((x) => x.slot === m.slot);
       if (s) { s.decodes.push(...m.decodes); renderSlots(); }
+      wfCalls(m.decodes);
       break;
     }
     case "tx":
@@ -217,9 +221,15 @@ setInterval(() => {
 }, 200);
 
 /* ---------- waterfall ---------- */
-const WF = { cv: $("#wf"), ctx: null, pal: null, lastSlot: 0 };
+/* Rows are kept oldest first. The canvas shows the ones around the scroll position; WF.head is
+   the time of the row at scroll position 0, frozen while looking back so the picture stands still. */
+const WF = {
+  cv: $("#wf"), ov: $("#wf-calls"), box: $("#wf-box"), pad: $("#wf-pad"), pal: null,
+  rows: [], calls: new Map(), head: null, busy: false, end: false, raf: 0,
+  ROW: 2, PAGE: 600, KEEP: 14400,
+};
 WF.ctx = WF.cv.getContext("2d", { alpha: false });
-WF.ctx.fillStyle = "#000"; WF.ctx.fillRect(0, 0, WF.cv.width, WF.cv.height);
+WF.octx = WF.ov.getContext("2d");
 WF.pal = (() => {
   const stops = [[0, 0, 0, 0], [70, 0, 0, 110], [130, 0, 120, 200], [180, 30, 220, 120], [220, 250, 220, 0], [245, 255, 80, 0], [255, 255, 255, 255]];
   const p = new Uint8ClampedArray(256 * 3);
@@ -230,25 +240,152 @@ WF.pal = (() => {
   }
   return p;
 })();
+const wfSlot = (t) => Math.floor(t / 15) * 15;
+function wfParse(buf) {
+  const out = [], dv = new DataView(buf);
+  for (let o = 0; o + 15 <= buf.byteLength;) {
+    const n = dv.getUint16(o + 9, true);
+    out.push({ t: dv.getFloat64(o + 1, true), v: new Uint8Array(buf, o + 15, n) });
+    o += 15 + n;
+  }
+  return out;
+}
 function onWaterfall(buf) {
   if (!S.waterfall) return;
-  const dv = new DataView(buf);
-  if (dv.getUint8(0) !== 1) return;
-  const t = dv.getFloat64(1, true), n = dv.getUint16(9, true);
-  const v = new Uint8Array(buf, 15, n);
-  const cv = WF.cv, ctx = WF.ctx;
-  if (cv.width !== n) { cv.width = n; ctx.fillStyle = "#000"; ctx.fillRect(0, 0, n, cv.height); }
-  ctx.drawImage(cv, 0, 0, n, cv.height - 1, 0, 1, n, cv.height - 1);
-  const img = ctx.createImageData(n, 1);
-  const slot = Math.floor(t / 15) * 15;
-  const boundary = slot !== WF.lastSlot; WF.lastSlot = slot;
-  for (let i = 0; i < n; i++) {
-    const j = v[i] * 3, o = i * 4;
-    img.data[o] = WF.pal[j]; img.data[o + 1] = WF.pal[j + 1]; img.data[o + 2] = WF.pal[j + 2]; img.data[o + 3] = 255;
-    if (boundary && i % 4 < 2) { img.data[o] = img.data[o + 1] = img.data[o + 2] = 110; }
+  WF.rows.push(...wfParse(buf));
+  if (WF.head == null && WF.rows.length > WF.KEEP + 600) {
+    WF.rows.splice(0, WF.rows.length - WF.KEEP);
+    for (const k of WF.calls.keys()) if (k < WF.rows[0].t - 15) WF.calls.delete(k);
+  }
+  wfPaint();
+}
+function wfCalls(decodes) {
+  for (const d of decodes) {
+    const call = d.from_call || d.from;
+    if (!call || call.includes("<")) continue;
+    if (!WF.calls.has(d.slot)) WF.calls.set(d.slot, new Map());
+    WF.calls.get(d.slot).set(call + "@" + d.freq, {
+      call, freq: d.freq, snr: d.snr, band: d.band, cq: /^CQ /.test(d.text),
+      me: d.to_me ?? !!(S.status && d.to_call === S.status.callsign),
+    });
+  }
+  wfPaint();
+}
+async function wfFetch(query) {
+  const r = await fetch(`/api/waterfall?limit=${WF.PAGE}&${query}`, { headers: S.token ? { Authorization: `Bearer ${S.token}` } : {} });
+  if (!r.ok) throw new Error(r.statusText);
+  const rows = wfParse(await r.arrayBuffer());
+  if (rows.length) {
+    api(`/api/decodes?from=${wfSlot(rows[0].t)}&to=${Math.ceil(rows[rows.length - 1].t)}&limit=5000`).then(wfCalls).catch(() => {});
+  }
+  return rows;
+}
+function wfMerge(rows) {
+  const byT = new Map(WF.rows.map((r) => [r.t, r]));
+  for (const r of rows) byT.set(r.t, r);
+  WF.rows = [...byT.values()].sort((a, b) => a.t - b.t);
+  wfPaint();
+}
+/* After a connect or a return to the tab: fetch what was missed. */
+async function wfSync() {
+  if (!S.waterfall || !S.ws || S.ws.readyState !== 1) return;
+  const last = WF.rows.length ? WF.rows[WF.rows.length - 1].t : 0;
+  try {
+    const rows = await wfFetch(`after=${last}`);
+    if (rows.length >= WF.PAGE) {  // missed more than a page: start afresh, older rows load on scrolling
+      WF.rows = WF.rows.filter((r) => r.t > last);
+      WF.end = false;
+      wfLive();
+    }
+    wfMerge(rows);
+  } catch (e) { /* the next connect tries again */ }
+}
+async function wfOlder() {
+  if (WF.busy || WF.end || !WF.rows.length) return;
+  WF.busy = true;
+  try {
+    const rows = await wfFetch(`before=${WF.rows[0].t}`);
+    WF.end = rows.length < WF.PAGE;
+    wfMerge(rows);
+  } catch (e) { toast(`Older waterfall did not load: ${e.message}`, true); WF.end = true; }
+  WF.busy = false;
+}
+function wfLive() { WF.head = null; WF.box.scrollTop = 0; wfPaint(); }
+function wfPaint() {
+  if (!WF.raf) WF.raf = requestAnimationFrame(() => { WF.raf = 0; wfDraw(); });
+}
+function wfDraw() {
+  const { cv, ctx, rows, ROW } = WF, W = WF.box.clientWidth, H = WF.box.clientHeight;
+  if (!W || !rows.length) return;
+  let head = rows.length - 1;
+  if (WF.head != null) while (head > 0 && rows[head].t > WF.head) head--;
+  WF.pad.style.height = `${Math.max(H, (head + 1) * ROW)}px`;
+  const vis = Math.ceil(H / ROW), top = head - Math.floor(WF.box.scrollTop / ROW), n = rows[head].v.length;
+  if (cv.width !== n || cv.height !== vis) { cv.width = n; cv.height = vis; cv.style.height = `${vis * ROW}px`; }
+  const img = ctx.createImageData(n, vis), px = img.data;
+  const slots = new Map();   // slot -> y of its newest row
+  for (let y = 0; y < vis; y++) {
+    const r = rows[top - y], older = rows[top - y - 1];
+    const edge = r && older && wfSlot(older.t) !== wfSlot(r.t);
+    if (r && !slots.has(wfSlot(r.t))) slots.set(wfSlot(r.t), y);
+    for (let i = 0, o = y * n * 4; i < n; i++, o += 4) {
+      const j = r ? r.v[i] * 3 : 0;
+      px[o] = WF.pal[j]; px[o + 1] = WF.pal[j + 1]; px[o + 2] = WF.pal[j + 2]; px[o + 3] = 255;
+      if (edge && i % 4 < 2) px[o] = px[o + 1] = px[o + 2] = 110;
+    }
   }
   ctx.putImageData(img, 0, 0);
+  // the top slot may begin above the view: find where it really ends, so its labels scroll with it
+  if (rows[top]) {
+    const s = wfSlot(rows[top].t);
+    let k = top; while (k < rows.length - 1 && wfSlot(rows[k + 1].t) === s) k++;
+    slots.set(s, top - k);
+  }
+  wfLabels(slots, W, H);
+  if (top - vis < 100) wfOlder();
+  const hist = WF.head != null, btn = $("#wf-live");
+  $("#wf-wrap").classList.toggle("hist", hist);
+  btn.hidden = !hist;
+  if (hist && rows[top]) {
+    const t = rows[top].t, c = WF.calls.get(wfSlot(t)), band = c && [...c.values()][0].band;
+    btn.textContent = `${hms(t)}Z${band ? " " + band : ""} · back to live`;
+  }
 }
+function wfLabels(slots, W, H) {
+  const g = WF.octx, dpr = window.devicePixelRatio || 1, LINE = 13;
+  if (WF.ov.width !== Math.round(W * dpr) || WF.ov.height !== Math.round(H * dpr)) {
+    WF.ov.width = Math.round(W * dpr); WF.ov.height = Math.round(H * dpr);
+  }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  g.font = "11px ui-monospace, Menlo, Consolas, monospace";
+  g.textBaseline = "top";
+  const partner = S.status && S.status.qso && S.status.qso.call;
+  const rank = (c) => (c.me ? 3000 : c.call === partner ? 2000 : c.cq ? 1000 : 0) + c.snr;
+  for (const [slot, y] of slots) {
+    const calls = WF.calls.get(slot);
+    if (!calls) continue;
+    const lines = [[], [], []];   // crowded band: the important and strong ones get the room
+    for (const c of [...calls.values()].sort((a, b) => rank(b) - rank(a))) {
+      const w = g.measureText(c.call).width + 4;
+      const x = Math.max(0, Math.min(W - w, ((c.freq + 25) / 3000) * W - w / 2));  // FT8 is 50 Hz wide
+      const k = lines.findIndex((l) => l.every(([a, b]) => x >= b + 1 || x + w + 1 <= a));
+      if (k < 0) continue;
+      lines[k].push([x, x + w]);
+      const ly = y * WF.ROW + 2 + k * LINE;
+      g.fillStyle = "rgba(0, 0, 0, .65)"; g.fillRect(x, ly, w, LINE - 1);
+      g.fillStyle = c.me ? "#ff7b72" : c.cq || c.call === partner ? "#56d364" : "#fff";
+      g.fillText(c.call, x + 2, ly + 1);
+    }
+  }
+}
+WF.box.addEventListener("scroll", () => {
+  if (WF.box.scrollTop <= 0) WF.head = null;
+  else if (WF.head == null && WF.rows.length) WF.head = WF.rows[WF.rows.length - 1].t;
+  wfPaint();
+});
+$("#wf-live").addEventListener("click", wfLive);
+new ResizeObserver(wfPaint).observe(WF.box);
 function renderMarks() {
   const st = S.status; if (!st) return;
   const marks = [];
@@ -257,8 +394,8 @@ function renderMarks() {
   if (st.qso && st.qso.their_freq) marks.push({ f: st.qso.their_freq, cls: "rx", label: st.qso.call });
   $("#wf-marks").innerHTML = marks.map((m) => `<div class="m ${m.cls}" style="left:${(m.f / 3000) * 100}%"><span>${esc(m.label)}</span></div>`).join("");
 }
-WF.cv.addEventListener("click", (e) => {
-  const r = WF.cv.getBoundingClientRect();
+WF.box.addEventListener("click", (e) => {
+  const r = WF.box.getBoundingClientRect();
   const f = Math.round(((e.clientX - r.left) / r.width) * 3000 / 5) * 5;
   if (f < 200 || f > 2900) return toast("TX frequency must be between 200 and 2900 Hz", true);
   $("#wf-f").textContent = f;
@@ -273,6 +410,7 @@ WF.cv.addEventListener("click", (e) => {
 function applyWaterfallPref() {
   $("#wf-wrap").classList.toggle("off", !S.waterfall);
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "waterfall", on: S.waterfall }));
+  wfSync();
 }
 
 /* ---------- input level, receive gain, output power ---------- */

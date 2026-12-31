@@ -81,7 +81,11 @@ that the plain URL works. On Android, "Add to Home screen" gives you an app icon
   the decoder hears.
 * **Waterfall**: live, 0–3000 Hz. The red line is the TX frequency and the dashed
   green line is the station you are working. Tap anywhere to pin the TX frequency
-  there, or go back to automatic.
+  there, or go back to automatic. Once a slot is decoded, each signal gets its
+  callsign: red calls you, green is a CQ or your QSO partner. On a crowded band the
+  weakest ones stay unlabelled where there is no room. Scroll down (wheel, swipe or arrow keys) for
+  older signals; the button in the corner returns to live. The station keeps the last
+  2 hours in memory, so the history starts again when ft8d restarts.
 * **In / Gain / Out** under the waterfall: the receiver input over the last second
   (RMS in dBFS, the tick is the peak, red when it reaches full scale), the radio's
   receive gain with −/+ (QDX `AG`, QMX `RG`; remembered per band and set again after
@@ -302,7 +306,8 @@ All `/api/*` endpoints need `Authorization: Bearer <token>` (or `?token=`):
 | `GET /api/log.adi` | ADIF export |
 | `GET /api/signals?from=&to=&band=&continent=&dist=` · `/api/signals/timeline` | Signals tab: SNR histogram, per-hour decodes, median/best SNR, longest distance, our power |
 | `GET /api/forecast?band=&sfi=&kp=&muf=&power=&profile=&heading=&limit=&details=` · `/api/antennas` | Forecast tab: 24 hours for today, antenna profiles |
-| `GET /api/decodes?minutes=` · `/api/heard?minutes=` · `/api/stats?hours=` · `/api/events` · `/api/tx` | history |
+| `GET /api/waterfall?before=&after=&limit=` | kept waterfall rows (last 2 h), oldest first, in the WebSocket's binary format |
+| `GET /api/decodes?minutes=` (or `from=&to=`) · `/api/heard?minutes=` · `/api/stats?hours=` · `/api/events` · `/api/tx` | history |
 | `POST /api/control` | `{"action": "arm", "on": true}`, `halt`, `mode`, `band`, `call`, `tx_freq`, `skip`, `cq_resume`, `settings`, `rx_gain` (`db`), `tx_power` (`pct`) |
 
 ## Tests
